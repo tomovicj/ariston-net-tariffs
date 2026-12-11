@@ -53,6 +53,49 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual((cfg.database, cfg.web_host, cfg.web_port), ("/data/x.db", "0.0.0.0", 8081))
 
 
+    def test_fetch_minute_must_be_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "c.toml"
+            path.write_text("[collector]\nminute = 60\n")
+            with self.assertRaises(ValueError):
+                config.load(path)
+
+
+class LoginRefusedTests(unittest.TestCase):
+    """async_connect wraps everything but 429 in a bare ConnectionException()."""
+
+    def wrapped(self, *cause_args):
+        from ariston.ariston_api import ConnectionException
+
+        try:
+            try:
+                raise ConnectionException(*cause_args)
+            except ConnectionException as cause:
+                raise ConnectionException() from cause
+        except ConnectionException as error:
+            return error, ConnectionException
+
+    def test_http_401_is_refused(self):
+        self.assertTrue(collector._login_refused(*self.wrapped(401)))
+
+    def test_login_message_is_refused(self):
+        self.assertTrue(collector._login_refused(*self.wrapped("Login failed (password changed?)")))
+
+    def test_server_error_is_transient(self):
+        self.assertFalse(collector._login_refused(*self.wrapped(500)))
+
+    def test_network_error_is_transient(self):
+        from ariston.ariston_api import ConnectionException
+
+        try:
+            try:
+                raise OSError("connection reset")
+            except OSError as cause:
+                raise ConnectionException() from cause
+        except ConnectionException as error:
+            self.assertFalse(collector._login_refused(error, ConnectionException))
+
+
 class FetchLogTests(unittest.TestCase):
     def test_empty(self):
         conn = db.connect(":memory:")
@@ -241,6 +284,13 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_retry_on_login_error(self):
         await self.run_it([LoginError("bad"), {20: 1}])
+        self.assertEqual(self.calls, [utc(2026, 1, 1, 10, 0), utc(2026, 1, 1, 10, 40)])
+        self.assertEqual(self.sleeps, [40 * 60])
+
+    async def test_no_retry_on_rate_limit(self):
+        from ariston.ariston_api import ConnectionException
+
+        await self.run_it([ConnectionException(429, retry_after=1800), {20: 1}])
         self.assertEqual(self.calls, [utc(2026, 1, 1, 10, 0), utc(2026, 1, 1, 10, 40)])
         self.assertEqual(self.sleeps, [40 * 60])
 

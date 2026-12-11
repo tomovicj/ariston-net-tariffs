@@ -46,6 +46,9 @@ def load(path: Path = DEFAULT_PATH) -> Config:
     ]
 
     collector = data.get("collector", {})
+    fetch_minute = int(collector.get("minute", 40))
+    if not 0 <= fetch_minute <= 59:
+        raise ValueError(f"[collector] minute must be between 0 and 59, not {fetch_minute}")
     env = os.environ.get
 
     return Config(
@@ -64,5 +67,5 @@ def load(path: Path = DEFAULT_PATH) -> Config:
         ),
         web_host=env("ARISTON_TARIFFS_HOST") or web.get("host", "127.0.0.1"),
         web_port=int(env("ARISTON_TARIFFS_PORT") or web.get("port", 8080)),
-        fetch_minute=int(collector.get("minute", 40)),
+        fetch_minute=fetch_minute,
     )

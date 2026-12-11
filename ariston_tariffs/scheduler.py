@@ -83,6 +83,10 @@ async def run_scheduler(
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            if error.args[:1] == (429,):
+                # Retrying within minutes would only extend the block.
+                log.warning("Rate limited by Ariston NET, not retrying before the next slot")
+                return None
             log.warning("Fetch failed: %s: %s", type(error).__name__, error)
             return False
         log.info("Fetch ok, saved %s", saved)

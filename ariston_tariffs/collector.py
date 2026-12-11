@@ -50,6 +50,26 @@ KIND_NAMES = {
 }
 
 
+LOGIN_REFUSED_STATUS = (400, 401, 403)
+
+
+def _login_refused(error: BaseException, connection_exception: type) -> bool:
+    """True if a login ConnectionException means the credentials were refused.
+
+    async_connect wraps every failure except 429 in a bare ConnectionException(),
+    so the real error (a text message or an HTTP status) is in __cause__.
+    """
+    for err in (error, error.__cause__):
+        if not isinstance(err, connection_exception) or not err.args:
+            continue
+        first = err.args[0]
+        if isinstance(first, str) and "ogin" in first:
+            return True
+        if first in LOGIN_REFUSED_STATUS:
+            return True
+    return False
+
+
 async def fetch_sequences(cfg: Config) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Log in, find the device and return (device info, consumption sequences).
 
@@ -73,10 +93,8 @@ async def fetch_sequences(cfg: Config) -> tuple[dict[str, Any], list[dict[str, A
     try:
         connected = await client.async_connect(cfg.username, cfg.password)
     except ConnectionException as error:
-        # 429 and plain HTTP errors carry a status code: transient. The library
-        # raises text messages when the login itself is refused.
-        if error.args and isinstance(error.args[0], str) and "ogin" in error.args[0]:
-            raise LoginError(f"Ariston NET login failed: {error.args[0]}") from error
+        if _login_refused(error, ConnectionException):
+            raise LoginError(f"Ariston NET login failed: {error.__cause__ or error}") from error
         raise
     if not connected:
         raise LoginError("Ariston NET login failed (wrong username or password?).")

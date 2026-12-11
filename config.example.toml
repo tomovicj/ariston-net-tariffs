@@ -1,5 +1,7 @@
 # Copy this file to config.toml and fill it in.
-# config.toml holds your password: run `chmod 600 config.toml` and never commit it.
+# Keep your password in .env (or the environment), not here. In Docker the app
+# runs as uid 1000 and must be able to read this file, so do not `chmod 600` it
+# unless uid 1000 owns it. If you do put a password here, never commit the file.
 
 # In Docker the database path is set by ARISTON_TARIFFS_DATABASE (/data/ariston.db).
 database = "ariston.db"

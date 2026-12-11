@@ -22,6 +22,6 @@ VOLUME /data
 EXPOSE 8080
 
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s --retries=3 \
-    CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('ARISTON_TARIFFS_PORT', '8080'), timeout=4)"]
+    CMD ["python", "-c", "import urllib.request; from ariston_tariffs.config import load; urllib.request.urlopen('http://127.0.0.1:%d/healthz' % load().web_port, timeout=4)"]
 
 CMD ["python", "-m", "ariston_tariffs", "serve"]

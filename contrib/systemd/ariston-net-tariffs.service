@@ -6,6 +6,8 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/ariston-net-tariffs
+# ARISTON_USERNAME / ARISTON_PASSWORD (see .env.example). Optional if they are in config.toml.
+EnvironmentFile=-%h/ariston-net-tariffs/.env
 ExecStart=%h/ariston-net-tariffs/.venv/bin/python -m ariston_tariffs serve
 Restart=on-failure
 RestartSec=30
