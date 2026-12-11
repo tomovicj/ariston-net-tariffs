@@ -26,6 +26,7 @@ class Config:
     tariff: TariffConfig = field(default_factory=TariffConfig)
     web_host: str = "127.0.0.1"
     web_port: int = 8080
+    fetch_minute: int = 40
 
 
 def load(path: Path = DEFAULT_PATH) -> Config:
@@ -44,11 +45,17 @@ def load(path: Path = DEFAULT_PATH) -> Config:
         for start, end in tariff.get("cheap", [["22:00", "06:00"]])
     ]
 
+    collector = data.get("collector", {})
+    fetch_minute = int(collector.get("minute", 40))
+    if not 0 <= fetch_minute <= 59:
+        raise ValueError(f"[collector] minute must be between 0 and 59, not {fetch_minute}")
+    env = os.environ.get
+
     return Config(
-        username=os.environ.get("ARISTON_USERNAME", account.get("username", "")),
-        password=os.environ.get("ARISTON_PASSWORD", account.get("password", "")),
-        gateway=account.get("gateway") or None,
-        database=data.get("database", "ariston.db"),
+        username=env("ARISTON_USERNAME", account.get("username", "")),
+        password=env("ARISTON_PASSWORD", account.get("password", "")),
+        gateway=env("ARISTON_GATEWAY") or account.get("gateway") or None,
+        database=env("ARISTON_TARIFFS_DATABASE") or data.get("database", "ariston.db"),
         kinds=list(blocks.get("kinds", [20, 21])),
         block_hours=int(blocks.get("hours", 2)),
         block_phase=int(blocks.get("phase", 0)),
@@ -58,6 +65,7 @@ def load(path: Path = DEFAULT_PATH) -> Config:
             price_cheap=tariff.get("price_cheap"),
             price_expensive=tariff.get("price_expensive"),
         ),
-        web_host=web.get("host", "127.0.0.1"),
-        web_port=int(web.get("port", 8080)),
+        web_host=env("ARISTON_TARIFFS_HOST") or web.get("host", "127.0.0.1"),
+        web_port=int(env("ARISTON_TARIFFS_PORT") or web.get("port", 8080)),
+        fetch_minute=fetch_minute,
     )

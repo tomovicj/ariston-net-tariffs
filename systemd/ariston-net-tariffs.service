@@ -1,9 +1,0 @@
-[Unit]
-Description=Fetch heat pump consumption from Ariston NET
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=oneshot
-WorkingDirectory=%h/ariston-net-tariffs
-ExecStart=%h/ariston-net-tariffs/.venv/bin/python -m ariston_tariffs.collector

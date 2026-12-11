@@ -4,20 +4,21 @@ Track how much electricity an Ariston heat pump uses each day, split into the **
 
 The official Ariston NET app shows consumption, but it can't split it by tariff. This tool reads the same data from the Ariston NET cloud, keeps it in a local SQLite database, and shows a daily table in a small web page.
 
-- `collector` fetches consumption blocks from Ariston NET every hour and stores them.
-- `web` serves a daily table and a JSON API.
+- A background task fetches consumption blocks from Ariston NET every hour and stores them.
+- A web server shows a daily table and a JSON API.
+- Both run in one process, in one Docker container.
 
 > This is an unofficial project. It is not affiliated with or endorsed by Ariston. It uses the community library [`ariston`](https://github.com/fustom/python-ariston-api), which talks to the same cloud API as the app. The API is not documented and can change.
 
 ## Status
 
-Written for an Ariston Nimbus heat pump on Ariston NET (a GALEVO system). It has been tested with unit tests and sample data only, not yet against a real account. Run `--probe` first (see below) to see what your device returns.
+Written for an Ariston Nimbus heat pump on Ariston NET (a GALEVO system). It has been tested with unit tests and sample data only, not yet against a real account. Run `probe` first (see below) to see what your device returns.
 
 ## How the data works
 
 - For GALEVO systems (boilers and heat pumps), the cloud returns electricity use in **2-hour blocks** for the "last day" period. The values come without timestamps.
 - Blocks start on even UTC hours. In Central European winter time (UTC+1) that is 21–23, 23–01, 01–03 and so on in local time; in summer time it is 22–24, 00–02 and so on.
-- The cloud keeps only the last 24 blocks (about two days), so the collector has to run regularly. If it does not run for longer than that, those days will have gaps.
+- The cloud keeps only the last 24 blocks (about two days), so the app has to keep running. If it does not run for longer than that, those days will have gaps.
 - The cloud moves its list forward some minutes after a block ends, not exactly on the hour. The collector remembers the last list it saw and detects how far the new list moved, so an early fetch does not shift the timestamps.
 - A block that crosses a tariff change (for example 21–23 with a cheap tariff from 22:00) is split by time, half and half in that example. The tool can't know when inside the block the power was used, so this part is an **estimate**. The page shows how many kWh were estimated.
 - Days that miss blocks are marked as incomplete.
@@ -27,86 +28,143 @@ The block timing comes from the work in the [Ariston NET Home Assistant integrat
 
 ## Requirements
 
-- Python 3.11 or newer
 - An Ariston NET account with the device registered
-- Something that runs the collector regularly (a laptop with systemd, a Raspberry Pi, a server)
+- A machine that is always on (a Raspberry Pi, a home server, a small VPS) with Docker and Docker Compose
+- A free Cloudflare account and a domain managed there, to reach the page from outside your home
 
-## Install
+## Deploy with Docker
+
+One container runs everything: the web page, the JSON API and the hourly fetch from Ariston NET. A second container, `cloudflared`, connects it to Cloudflare. No port is opened on your machine, and Cloudflare Access asks people to log in before they can see the page. The app itself has no login.
+
+> The cloud keeps only about two days of blocks, so the container must keep running. If it is stopped for longer than that, those days will have gaps. `restart: unless-stopped` brings it back after a reboot.
+
+### 1. Get the code and configure it
 
 ```bash
 git clone https://github.com/tomovicj/ariston-net-tariffs.git
 cd ariston-net-tariffs
-python -m venv .venv
-.venv/bin/pip install -r requirements.txt
+cp .env.example .env
 cp config.example.toml config.toml
-chmod 600 config.toml
+chmod 600 .env
 ```
 
-Edit `config.toml`: your Ariston NET login and the hours of your cheap tariff. `config.toml` is in `.gitignore`, so your password will not be committed. You can also pass the login with the `ARISTON_USERNAME` and `ARISTON_PASSWORD` environment variables.
+- In `.env`, set `ARISTON_USERNAME` and `ARISTON_PASSWORD` (your Ariston NET login). `.env` is in `.gitignore`, so your password will not be committed.
+- In `config.toml`, set your time zone and the hours of your cheap tariff. See [Configuration](#configuration).
 
-## Usage
+### 2. Create the Cloudflare Tunnel
 
-### 1. Check what the cloud returns
+1. In the Cloudflare dashboard, open **Zero Trust > Networks > Tunnels** and create a tunnel of type **Cloudflared**.
+2. Copy the tunnel token and put it in `.env` as `CLOUDFLARE_TUNNEL_TOKEN`.
+3. Add a **public hostname** (for example `heat.example.com`) with the service type **HTTP** and the URL `http://app:8080`. `app` is the name of the app container in `docker-compose.yml`.
+
+### 3. Protect it with Cloudflare Access
+
+Do this before you share the address.
+
+1. Open **Zero Trust > Access > Applications** and add a **Self-hosted** application.
+2. Use the same hostname as the public hostname above.
+3. Add a policy with the action **Allow** and the rule **Emails** set to the people in your household.
+
+The Access free plan covers up to 50 users, which is plenty for a household. If an outside monitor needs to call `/healthz` without logging in, add a second Access application for the same hostname with the path `healthz` and a policy with the action **Bypass**. The more specific path wins over the main application. Otherwise leave it out.
+
+### 4. Start it
 
 ```bash
-.venv/bin/python -m ariston_tariffs.collector --probe
+docker compose up -d --build
+docker compose logs -f app
 ```
 
-This prints your devices and the consumption sequences, for example `k= 20 (central heating, electricity), p=1, 24 values`. Nothing is saved.
+Open your hostname. Cloudflare asks you to log in, then the page loads. On first start the app fetches data right away, so the table fills in within a minute or so.
+
+### Useful commands
+
+```bash
+# Check what the cloud returns for your device (nothing is saved)
+docker compose exec app python -m ariston_tariffs probe
+
+# Fetch once now
+docker compose exec app python -m ariston_tariffs collect
+
+# Load a saved JSON file instead of calling the cloud
+docker compose cp sample.json app:/tmp/sample.json
+docker compose exec app python -m ariston_tariffs import-json /tmp/sample.json
+
+# Update after pulling new code
+git pull && docker compose up -d --build
+
+# Back up the database (the data lives in the `data` volume)
+docker compose exec app python -c "import sqlite3; s=sqlite3.connect('/data/ariston.db'); d=sqlite3.connect('/data/backup.db'); s.backup(d)"
+docker compose cp app:/data/backup.db ./backup.db
+```
+
+Run `probe` first on a new setup. It prints your devices and the consumption sequences, for example `k= 20 (central heating, electricity), p=1, 24 values`.
 
 - `k=20` is central heating electricity and `k=21` is hot water electricity. These are the defaults in `config.toml` (`[blocks] kinds`).
 - If your device reports electricity under other kinds, change `kinds`.
 - If you see a different number of values, or the blocks look like 1 hour, change `[blocks] hours` and open an issue.
 
-### 2. Fetch every hour
+To debug locally without the tunnel, uncomment the `ports:` lines in `docker-compose.yml` and open http://127.0.0.1:8080.
 
-Manually:
+### Fetching, status and `/healthz`
 
-```bash
-.venv/bin/python -m ariston_tariffs.collector
-```
+The app fetches once an hour, at the minute set in `[collector] minute` (default 40). If a fetch fails because of a network problem, it retries after 5, 15 and 30 minutes. If the login is wrong, it does not retry until the next hour. Ariston NET limits how many requests you can make (HTTP 429), so one fetch per hour is enough.
 
-With a systemd user timer (the unit files expect the project in `~/ariston-net-tariffs`):
+- The page shows the time of the last successful fetch. If the last fetch failed, a warning with the error text is shown at the top.
+- `/healthz` returns JSON with `status` (`ok`, `starting` or `stale`), `last_success` and `last_error`. It answers 200 when there was a successful fetch in the last 3 hours, and 503 when not. Docker uses it for the container health check (`docker compose ps` shows `healthy` or `unhealthy`).
 
-```bash
-mkdir -p ~/.config/systemd/user
-cp systemd/ariston-net-tariffs.service systemd/ariston-net-tariffs.timer ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now ariston-net-tariffs.timer
-journalctl --user -u ariston-net-tariffs.service   # logs
-```
-
-The timer runs at :40 every hour. With `Persistent=true` it also runs right after the computer wakes up if it missed a run.
-
-Ariston NET limits how many requests you can make (HTTP 429). One request per hour is enough.
-
-### 3. Web page
-
-```bash
-.venv/bin/python -m ariston_tariffs.web
-```
-
-Open http://127.0.0.1:8080
+### The web page and API
 
 - `/?days=60` shows the last 60 days.
 - `/api/days?from=2026-12-01&to=2026-12-31` returns JSON per day with `cheap_kwh`, `expensive_kwh`, `total_kwh`, `cheap_share`, `estimated_kwh`, `by_kind_kwh`, `complete` and `cost`.
 
 If you set `price_cheap` and `price_expensive` in `config.toml`, a cost column appears. It is a simple price per kWh, so tiered pricing is not included.
 
+## Run without Docker
+
+Python 3.11 or newer is needed.
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp config.example.toml config.toml
+export ARISTON_USERNAME=you@example.com ARISTON_PASSWORD=...
+.venv/bin/python -m ariston_tariffs serve
+```
+
+The page is at http://127.0.0.1:8080. [`contrib/systemd`](contrib/systemd) has an example systemd user service that keeps this running (it expects the project in `~/ariston-net-tariffs`):
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp contrib/systemd/ariston-net-tariffs.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now ariston-net-tariffs.service
+journalctl --user -u ariston-net-tariffs.service   # logs
+```
+
+The other commands work the same way, for example `.venv/bin/python -m ariston_tariffs probe`.
+
 ## Configuration
 
-See [`config.example.toml`](config.example.toml). The main settings:
+See [`config.example.toml`](config.example.toml). Environment variables override the file.
 
-| Setting | Meaning |
-| --- | --- |
-| `[tariff] cheap` | Cheap tariff windows in local time, for example `[["22:00", "06:00"]]`. A window may cross midnight. |
-| `[tariff] timezone` | Your time zone, for example `Europe/Belgrade`. |
-| `[blocks] kinds` | Which consumption kinds to sum. |
-| `[ariston] gateway` | Which device to use if the account has more than one. |
+| Setting | Environment variable | Meaning |
+| --- | --- | --- |
+| `[ariston] username` | `ARISTON_USERNAME` | Ariston NET login. Prefer the environment variable. |
+| `[ariston] password` | `ARISTON_PASSWORD` | Ariston NET password. Prefer the environment variable. |
+| `[ariston] gateway` | `ARISTON_GATEWAY` | Which device to use if the account has more than one. |
+| `database` | `ARISTON_TARIFFS_DATABASE` | Path of the SQLite file. Docker sets `/data/ariston.db`. |
+| `[web] host` | `ARISTON_TARIFFS_HOST` | Address to listen on. Docker sets `0.0.0.0`. |
+| `[web] port` | `ARISTON_TARIFFS_PORT` | Port to listen on (default 8080). |
+| | `ARISTON_TARIFFS_CONFIG` | Path of `config.toml`. Docker sets `/config/config.toml`. |
+| `[collector] minute` | | Minute of each hour for the fetch (default 40). |
+| `[tariff] cheap` | | Cheap tariff windows in local time, for example `[["22:00", "06:00"]]`. A window may cross midnight. |
+| `[tariff] timezone` | | Your time zone, for example `Europe/Belgrade`. |
+| `[blocks] kinds` | | Which consumption kinds to sum. |
 
 ## Tests
 
 ```bash
+pip install -r requirements.txt
 python -m unittest discover -s tests -t .
 ```
 

@@ -1,14 +1,17 @@
 # Copy this file to config.toml and fill it in.
-# config.toml holds your password: run `chmod 600 config.toml` and never commit it.
+# Keep your password in .env (or the environment), not here. In Docker the app
+# runs as uid 1000 and must be able to read this file, so do not `chmod 600` it
+# unless uid 1000 owns it. If you do put a password here, never commit the file.
 
+# In Docker the database path is set by ARISTON_TARIFFS_DATABASE (/data/ariston.db).
 database = "ariston.db"
 
 [ariston]
-# Your Ariston NET login. You can also use the ARISTON_USERNAME and
-# ARISTON_PASSWORD environment variables instead.
-username = "you@example.com"
-password = "your-password"
-# gateway = ""   # leave empty to use the first device on the account
+# Your Ariston NET login. Recommended: put ARISTON_USERNAME and ARISTON_PASSWORD
+# in .env (or the environment) and leave these two lines commented out.
+# username = "you@example.com"
+# password = "your-password"
+# gateway = ""   # leave empty to use the first device (or set ARISTON_GATEWAY)
 
 [tariff]
 timezone = "Europe/Belgrade"
@@ -26,6 +29,10 @@ kinds = [20, 21]
 hours = 2
 phase = 0   # blocks start on even UTC hours
 
+[collector]
+minute = 40   # fetch every hour at this minute (0-59)
+
 [web]
+# In Docker, ARISTON_TARIFFS_HOST=0.0.0.0 is set by the image, so this is ignored there.
 host = "127.0.0.1"
 port = 8080

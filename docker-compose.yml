@@ -1,0 +1,31 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    # Only the Ariston login goes to the app (the tunnel token stays with cloudflared).
+    # Compose reads these from .env next to this file.
+    environment:
+      ARISTON_USERNAME: ${ARISTON_USERNAME:?set ARISTON_USERNAME in .env}
+      ARISTON_PASSWORD: ${ARISTON_PASSWORD:?set ARISTON_PASSWORD in .env}
+      ARISTON_GATEWAY: ${ARISTON_GATEWAY:-}
+    volumes:
+      - data:/data
+      - ./config.toml:/config/config.toml:ro
+    # No ports are published: the page is reachable only through the tunnel.
+    # For local debugging, uncomment:
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    depends_on:
+      app:
+        # Not "service_healthy": an Ariston outage must not cut access to the page.
+        condition: service_started
+
+volumes:
+  data:

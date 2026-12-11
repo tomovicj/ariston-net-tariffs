@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
+from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 SCHEMA = """
@@ -26,11 +27,22 @@ CREATE TABLE IF NOT EXISTS raw_fetches (
     fetched_at TEXT NOT NULL,
     payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS fetch_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    error TEXT,
+    saved_json TEXT
+);
 """
 
 
 def connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
+    conn.execute("PRAGMA busy_timeout=5000")
+    if path != ":memory:":
+        conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     return conn
 
@@ -105,3 +117,64 @@ def load_blocks(
         (kind, dt.datetime.fromisoformat(s), hours, kwh)
         for kind, s, hours, kwh in conn.execute(query, args)
     ]
+
+
+@dataclass
+class FetchRecord:
+    started_at: dt.datetime
+    finished_at: dt.datetime
+    ok: bool
+    error: Optional[str] = None
+    saved: dict[int, int] = field(default_factory=dict)
+
+
+def log_fetch(
+    conn: sqlite3.Connection,
+    started_at: dt.datetime,
+    finished_at: dt.datetime,
+    ok: bool,
+    error: Optional[str] = None,
+    saved: Optional[dict[int, int]] = None,
+) -> None:
+    """Record one fetch attempt, successful or not."""
+    conn.execute(
+        "INSERT INTO fetch_log (started_at, finished_at, ok, error, saved_json) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (
+            _iso(started_at),
+            _iso(finished_at),
+            1 if ok else 0,
+            error,
+            json.dumps(saved) if saved is not None else None,
+        ),
+    )
+    conn.commit()
+
+
+def _record(row) -> Optional[FetchRecord]:
+    if row is None:
+        return None
+    started, finished, ok, error, saved_json = row
+    saved = {int(k): v for k, v in json.loads(saved_json).items()} if saved_json else {}
+    return FetchRecord(
+        dt.datetime.fromisoformat(started),
+        dt.datetime.fromisoformat(finished),
+        bool(ok),
+        error,
+        saved,
+    )
+
+
+_FETCH_COLUMNS = "SELECT started_at, finished_at, ok, error, saved_json FROM fetch_log"
+
+
+def last_fetch(conn: sqlite3.Connection) -> Optional[FetchRecord]:
+    """The most recent fetch attempt, successful or not."""
+    return _record(conn.execute(_FETCH_COLUMNS + " ORDER BY id DESC LIMIT 1").fetchone())
+
+
+def last_success(conn: sqlite3.Connection) -> Optional[FetchRecord]:
+    """The most recent successful fetch."""
+    return _record(
+        conn.execute(_FETCH_COLUMNS + " WHERE ok = 1 ORDER BY id DESC LIMIT 1").fetchone()
+    )
