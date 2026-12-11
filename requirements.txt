@@ -1,1 +1,3 @@
-ariston>=0.19
+# The Ariston NET API is undocumented and the library changes often: keep an exact pin.
+ariston==0.19.25
+aiohttp>=3.9,<4

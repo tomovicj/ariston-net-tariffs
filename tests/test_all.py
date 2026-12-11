@@ -113,6 +113,7 @@ class TariffTests(unittest.TestCase):
 class StoreTests(unittest.TestCase):
     def test_store_and_refetch(self):
         conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
         conn.executescript(db.SCHEMA)
         cfg = Config()
         values = [float(i % 4) + 0.5 for i in range(24)]

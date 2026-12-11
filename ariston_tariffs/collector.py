@@ -1,7 +1,7 @@
 """Fetch consumption blocks from Ariston NET and save them in SQLite.
 
-Run it once per hour, at about 40 minutes past the hour (the cloud moves its
-list some minutes after a block ends):
+The web service runs this every hour at about 40 minutes past (the cloud moves
+its list some minutes after a block ends). By hand:
 
     python -m ariston_tariffs.collector                       # fetch and save
     python -m ariston_tariffs.collector --probe               # only show what the cloud returns
@@ -22,6 +22,19 @@ from . import db
 from .buckets import date_blocks
 from .config import DEFAULT_PATH, Config, load
 
+
+class CollectorError(Exception):
+    """The fetch failed in a way worth a clear message."""
+
+
+class LoginError(CollectorError):
+    """Ariston NET refused the credentials. Do not retry quickly."""
+
+
+class NoDataError(CollectorError):
+    """No devices, unsupported device, or no matching kinds."""
+
+
 LAST_DAY = 1  # period `p` for "last day" in the cloud answer
 
 KIND_NAMES = {
@@ -38,26 +51,43 @@ KIND_NAMES = {
 
 
 async def fetch_sequences(cfg: Config) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Log in, find the device and return (device info, consumption sequences)."""
+    """Log in, find the device and return (device info, consumption sequences).
+
+    Raises LoginError / NoDataError / CollectorError; network errors from the
+    library (ConnectionException, aiohttp errors, 429 ...) pass through as they
+    are and count as transient. The library opens a short-lived HTTP session per
+    request, so there is nothing to close afterwards.
+    """
     try:
         from ariston import Ariston
-    except ImportError:
-        sys.exit("Missing library: pip install ariston")
+        from ariston.ariston_api import ConnectionException
+    except ImportError as error:
+        raise CollectorError("Missing library: pip install ariston") from error
 
     if not cfg.username or not cfg.password:
-        sys.exit("Set username and password in config.toml (or ARISTON_USERNAME / ARISTON_PASSWORD).")
+        raise LoginError(
+            "Set username and password in config.toml (or ARISTON_USERNAME / ARISTON_PASSWORD)."
+        )
 
     client = Ariston()
-    if not await client.async_connect(cfg.username, cfg.password):
-        sys.exit("Ariston NET login failed.")
+    try:
+        connected = await client.async_connect(cfg.username, cfg.password)
+    except ConnectionException as error:
+        # 429 and plain HTTP errors carry a status code: transient. The library
+        # raises text messages when the login itself is refused.
+        if error.args and isinstance(error.args[0], str) and "ogin" in error.args[0]:
+            raise LoginError(f"Ariston NET login failed: {error.args[0]}") from error
+        raise
+    if not connected:
+        raise LoginError("Ariston NET login failed (wrong username or password?).")
     devices = await client.async_discover()
     if not devices:
-        sys.exit("Ariston NET returned no devices.")
+        raise NoDataError("Ariston NET returned no devices.")
 
     gateway = cfg.gateway or devices[0].get("gw")
     device = await client.async_hello(gateway, True)
     if device is None:
-        sys.exit(f"Device {gateway} is not supported by the ariston library.")
+        raise NoDataError(f"Device {gateway} is not supported by the ariston library.")
 
     await device.async_get_features()
     await device.async_update_energy()
@@ -101,6 +131,46 @@ def store(
     return saved
 
 
+async def collect_once(cfg: Config, now: Optional[dt.datetime] = None) -> dict[int, int]:
+    """Fetch from the cloud, save, and log the attempt. Re-raises on failure."""
+    started = now or dt.datetime.now(dt.timezone.utc)
+    try:
+        _, sequences = await fetch_sequences(cfg)
+        saved = await asyncio.to_thread(_save, cfg, sequences, started)
+    except Exception as error:
+        await asyncio.to_thread(
+            _log, cfg, started, False, f"{type(error).__name__}: {error}", None
+        )
+        raise
+    await asyncio.to_thread(_log, cfg, started, True, None, saved)
+    return saved
+
+
+def _save(cfg: Config, sequences: list[dict[str, Any]], now: dt.datetime) -> dict[int, int]:
+    conn = db.connect(cfg.database)
+    try:
+        saved = store(conn, sequences, now, cfg)
+    finally:
+        conn.close()
+    if not saved:
+        raise NoDataError(f"No sequence found for kinds {cfg.kinds}.")
+    return saved
+
+
+def _log(
+    cfg: Config,
+    started: dt.datetime,
+    ok: bool,
+    error: Optional[str],
+    saved: Optional[dict[int, int]],
+) -> None:
+    conn = db.connect(cfg.database)
+    try:
+        db.log_fetch(conn, started, dt.datetime.now(dt.timezone.utc), ok, error, saved)
+    finally:
+        conn.close()
+
+
 def print_probe(info: dict[str, Any], sequences: list[dict[str, Any]]) -> None:
     print("Device:", json.dumps(info, ensure_ascii=False, indent=2))
     print()
@@ -116,7 +186,7 @@ def print_probe(info: dict[str, Any], sequences: list[dict[str, Any]]) -> None:
     print("The kinds used for the totals are set in config.toml ([blocks] kinds).")
 
 
-def main(argv: Optional[list[str]] = None) -> None:
+def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -126,27 +196,39 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--now", help="fetch time for --from-json, ISO format")
     args = parser.parse_args(argv)
 
+    try:
+        return _run(args)
+    except CollectorError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+
+def _run(args: argparse.Namespace) -> int:
     cfg = load(args.config)
     now = dt.datetime.now(dt.timezone.utc)
+
+    if args.probe:
+        info, sequences = asyncio.run(fetch_sequences(cfg))
+        print_probe(info, sequences)
+        return 0
 
     if args.from_json:
         sequences = json.loads(args.from_json.read_text())
         if args.now:
             now = dt.datetime.fromisoformat(args.now)
+        conn = db.connect(cfg.database)
+        try:
+            saved = store(conn, sequences, now, cfg)
+        finally:
+            conn.close()
+        if not saved:
+            print("No sequence found for kinds", cfg.kinds, "- run --probe and check the kinds.")
     else:
-        info, sequences = asyncio.run(fetch_sequences(cfg))
-        if args.probe:
-            print_probe(info, sequences)
-            return
-
-    conn = db.connect(cfg.database)
-    saved = store(conn, sequences, now, cfg)
-    if not saved:
-        print("No sequence found for kinds", cfg.kinds, "- run --probe and check the kinds.")
-    else:
-        for kind, count in saved.items():
-            print(f"k={kind} ({KIND_NAMES.get(kind, '?')}): saved {count} blocks")
+        saved = asyncio.run(collect_once(cfg, now))
+    for kind, count in saved.items():
+        print(f"k={kind} ({KIND_NAMES.get(kind, '?')}): saved {count} blocks")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

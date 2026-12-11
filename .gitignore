@@ -2,3 +2,4 @@ config.toml
 *.db
 .venv/
 __pycache__/
+.env
