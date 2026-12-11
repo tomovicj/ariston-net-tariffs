@@ -1,0 +1,31 @@
+# Copy this file to config.toml and fill it in.
+# config.toml holds your password: run `chmod 600 config.toml` and never commit it.
+
+database = "ariston.db"
+
+[ariston]
+# Your Ariston NET login. You can also use the ARISTON_USERNAME and
+# ARISTON_PASSWORD environment variables instead.
+username = "you@example.com"
+password = "your-password"
+# gateway = ""   # leave empty to use the first device on the account
+
+[tariff]
+timezone = "Europe/Belgrade"
+# Cheap (low) tariff windows in local time. A window may cross midnight.
+# Check the hours on your electricity bill. You can list several windows.
+cheap = [["22:00", "06:00"]]
+# Optional prices per kWh, to show a cost column:
+# price_cheap = 4.0
+# price_expensive = 16.0
+
+[blocks]
+# Consumption kinds to sum: 20 = central heating electricity,
+# 21 = hot water electricity. Check yours with `--probe`.
+kinds = [20, 21]
+hours = 2
+phase = 0   # blocks start on even UTC hours
+
+[web]
+host = "127.0.0.1"
+port = 8080

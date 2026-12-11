@@ -1,0 +1,9 @@
+[Unit]
+Description=Fetch heat pump consumption from Ariston NET every hour at :40
+
+[Timer]
+OnCalendar=*-*-* *:40:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
