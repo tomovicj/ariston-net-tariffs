@@ -103,7 +103,7 @@ def split_block(
     return [(day, cheap, value) for (day, cheap), value in parts.items()]
 
 
-def _expected_blocks(day: dt.date, hours: int, phase: int, cfg: TariffConfig) -> set:
+def expected_blocks(day: dt.date, hours: int, phase: int, cfg: TariffConfig) -> set:
     """Block starts (UTC) that overlap a local day."""
     from .buckets import block_start
 
@@ -147,6 +147,58 @@ def daily_totals(
                 total.estimated += value
             seen.setdefault(day, set()).add(start)
     for day, total in days.items():
-        total.blocks_expected = len(_expected_blocks(day, hours_used, phase, cfg))
+        total.blocks_expected = len(expected_blocks(day, hours_used, phase, cfg))
         total.blocks_seen = len(seen.get(day, set()))
     return [days[d] for d in sorted(days)]
+
+
+GROUPS = ("day", "week", "month")
+
+
+def _period(day: dt.date, group: str) -> tuple[str, dt.date, dt.date]:
+    """Label and first/last calendar day of the week or month holding `day`."""
+    if group == "week":
+        year, week, _ = day.isocalendar()
+        start = day - dt.timedelta(days=day.weekday())
+        return f"{year}-W{week:02d}", start, start + dt.timedelta(days=6)
+    start = day.replace(day=1)
+    end = (start + dt.timedelta(days=31)).replace(day=1) - dt.timedelta(days=1)
+    return f"{day.year}-{day.month:02d}", start, end
+
+
+def group_totals(totals: Iterable[DayTotal], group: str, cfg: TariffConfig) -> list[dict]:
+    """Sum day totals per ISO week or calendar month (only days that have data)."""
+    if group not in ("week", "month"):
+        raise ValueError(f"group must be 'week' or 'month', not {group!r}")
+    periods: dict[str, tuple[dt.date, dt.date, list[DayTotal]]] = {}
+    for total in totals:
+        label, start, end = _period(total.day, group)
+        periods.setdefault(label, (start, end, []))[2].append(total)
+    out = []
+    for label, (start, end, days) in sorted(periods.items(), key=lambda item: item[1][0]):
+        cheap = sum(d.cheap for d in days)
+        expensive = sum(d.expensive for d in days)
+        total = cheap + expensive
+        by_kind: dict[int, float] = {}
+        for d in days:
+            for kind, value in d.by_kind.items():
+                by_kind[kind] = by_kind.get(kind, 0.0) + value
+        costs = [d.cost(cfg) for d in days]
+        cost = None if None in costs else sum(costs)
+        out.append(
+            {
+                "period": label,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "cheap_kwh": round(cheap, 3),
+                "expensive_kwh": round(expensive, 3),
+                "total_kwh": round(total, 3),
+                "cheap_share": round(cheap / total, 3) if total else None,
+                "estimated_kwh": round(sum(d.estimated for d in days), 3),
+                "by_kind_kwh": {str(k): round(v, 3) for k, v in sorted(by_kind.items())},
+                "days_with_data": len(days),
+                "incomplete_days": sum(1 for d in days if not d.complete),
+                "cost": round(cost, 2) if cost is not None else None,
+            }
+        )
+    return out

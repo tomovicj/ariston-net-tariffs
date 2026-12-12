@@ -8,7 +8,7 @@ from ariston_tariffs import db
 from ariston_tariffs.buckets import clock_latest_start, date_blocks, shift_from_snapshot
 from ariston_tariffs.collector import store
 from ariston_tariffs.config import Config
-from ariston_tariffs.tariff import TariffConfig, daily_totals, split_block
+from ariston_tariffs.tariff import TariffConfig, daily_totals, group_totals, split_block
 
 UTC = dt.timezone.utc
 
@@ -108,6 +108,63 @@ class TariffTests(unittest.TestCase):
         blocks = [(1, utc(2026, 12, 11, 10), 2, 5.0), (20, utc(2026, 12, 11, 10), 2, 1.0)]
         totals = daily_totals(blocks, self.cfg, kinds=[20])
         self.assertAlmostEqual(totals[0].total, 1.0)
+
+
+class GroupTotalsTests(unittest.TestCase):
+    def totals(self, cfg):
+        # 1 kWh per block for Mon 2026-11-30 to Sun 2026-12-06 (a week crossing a month)
+        start = utc(2026, 11, 29, 22)  # 23:00 local on Nov 29
+        blocks = [(20, start + dt.timedelta(hours=2 * i), 2, 1.0) for i in range(7 * 12 + 1)]
+        found = daily_totals(blocks, cfg, kinds=[20])
+        return [d for d in found if dt.date(2026, 11, 30) <= d.day <= dt.date(2026, 12, 6)]
+
+    def test_week_crossing_month(self):
+        cfg = TariffConfig()
+        days = self.totals(cfg)
+        weeks = group_totals(days, "week", cfg)
+        self.assertEqual(len(weeks), 1)
+        week = weeks[0]
+        self.assertEqual((week["period"], week["start"], week["end"]), ("2026-W49", "2026-11-30", "2026-12-06"))
+        self.assertEqual(week["days_with_data"], 7)
+        self.assertAlmostEqual(week["total_kwh"], sum(d.total for d in days), places=3)
+        self.assertAlmostEqual(week["cheap_kwh"] + week["expensive_kwh"], week["total_kwh"], places=3)
+        self.assertIsNone(week["cost"])
+        months = group_totals(days, "month", cfg)
+        self.assertEqual([(m["period"], m["start"], m["end"]) for m in months],
+                         [("2026-11", "2026-11-01", "2026-11-30"), ("2026-12", "2026-12-01", "2026-12-31")])
+        self.assertEqual(months[0]["days_with_data"], 1)
+        self.assertAlmostEqual(sum(m["total_kwh"] for m in months), week["total_kwh"], places=3)
+
+    def test_cost_and_shares(self):
+        cfg = TariffConfig(price_cheap=5.0, price_expensive=10.0)
+        days = self.totals(cfg)
+        week = group_totals(days, "week", cfg)[0]
+        expected = sum(d.cost(cfg) for d in days)
+        self.assertAlmostEqual(week["cost"], expected, places=1)
+        self.assertAlmostEqual(week["cheap_share"], week["cheap_kwh"] / week["total_kwh"], places=3)
+        self.assertEqual(week["by_kind_kwh"], {"20": week["total_kwh"]})
+        self.assertGreaterEqual(week["incomplete_days"], 0)
+
+    def test_bad_group_and_empty(self):
+        self.assertEqual(group_totals([], "week", TariffConfig()), [])
+        with self.assertRaises(ValueError):
+            group_totals([], "day", TariffConfig())
+
+
+class RecentFetchesTests(unittest.TestCase):
+    def test_order_and_limit(self):
+        conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
+        self.assertEqual(db.recent_fetches(conn), [])
+        for i in range(5):
+            finished = utc(2026, 12, 11, 10 + i)
+            db.log_fetch(conn, finished - dt.timedelta(seconds=2), finished, i % 2 == 0,
+                         None if i % 2 == 0 else f"err{i}", {20: i} if i % 2 == 0 else None)
+        rows = db.recent_fetches(conn, limit=3)
+        self.assertEqual([r.finished_at.hour for r in rows], [14, 13, 12])
+        self.assertEqual((rows[0].ok, rows[0].saved), (True, {20: 4}))
+        self.assertEqual((rows[1].ok, rows[1].error), (False, "err3"))
+        self.assertEqual(len(db.recent_fetches(conn)), 5)
 
 
 class StoreTests(unittest.TestCase):
