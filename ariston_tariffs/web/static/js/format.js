@@ -1,7 +1,7 @@
 // Number, percent, money and date helpers built on the active locale.
 // Calendar dates are plain "YYYY-MM-DD" strings; date math is done in UTC so the
 // browser's own time zone can never shift a day.
-import { getLocale } from "./i18n.js";
+import { getLocale, t } from "./i18n.js";
 
 let zone = undefined; // IANA zone of the installation, set from /api/config
 export const setTimeZone = (tz) => { zone = tz; };
@@ -50,7 +50,27 @@ export function periodLabel(item, group) {
   if (group === "day") return weekdayDate(item.day);
   if (group === "month") return monthName(item.start);
   const [year, week] = item.period.split("-W");
-  return `${year} W${week} (${shortDate(item.start)} – ${shortDate(item.end)})`;
+  return `${year} ${t("common.weekShort")}${week} (${shortDate(item.start)} – ${shortDate(item.end)})`;
+}
+
+// Two-line chart axis label for a period. `key` groups ticks whose second line is the same
+// (month of a day, year of a month); `anchor` marks preferred ticks when not all fit (Mondays).
+export function periodTick(item, group) {
+  if (group === "day") {
+    const d = toUTC(item.day);
+    return { main: String(d.getUTCDate()), sub: dateFmt({ month: "short" }).format(d), key: item.day.slice(0, 7), anchor: d.getUTCDay() === 1 };
+  }
+  if (group === "month") {
+    return { main: dateFmt({ month: "short" }).format(toUTC(item.start)), sub: item.start.slice(0, 4), key: item.start.slice(0, 4), anchor: true };
+  }
+  return { main: `${t("common.weekShort")}${item.period.split("-W")[1]}`, sub: shortDate(item.start), key: item.start, anchor: true };
+}
+
+// Shorter label for narrow screens.
+export function periodShort(item, group) {
+  if (group === "day") return dateFmt({ weekday: "short", day: "2-digit", month: "2-digit" }).format(toUTC(item.day));
+  if (group === "month") return dateFmt({ month: "short", year: "numeric" }).format(toUTC(item.start));
+  return `${t("common.weekShort")}${item.period.split("-W")[1]} (${shortDate(item.start)})`;
 }
 
 // ---- timestamps ----

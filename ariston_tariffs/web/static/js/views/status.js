@@ -42,16 +42,18 @@ function configCard(config) {
 function logTable(fetches) {
   if (!fetches.length) return messageBox("info", t("st.log.empty"));
   // The API already returns the log newest first.
+  // On phones only time and result show; the error moves under the result badge.
   const rows = fetches.map((f) => h("tr", {},
     h("td", { class: "nowrap" }, fmt.dateTime(f.started_at)),
-    h("td", {}, h("span", { class: `badge ${f.ok ? "ok" : "danger"}` }, f.ok ? t("st.ok") : t("st.failed"))),
-    h("td", { class: "num" }, f.duration_s == null ? "–" : t("unit.s", { n: fmt.num(f.duration_s, 1) })),
-    h("td", { class: "nowrap" }, savedText(f.saved)),
-    h("td", { class: "error-text" }, f.error || "")));
-  return h("div", { class: "table-wrap" }, h("table", {},
+    h("td", {}, h("span", { class: `badge ${f.ok ? "ok" : "danger"}` }, f.ok ? t("st.ok") : t("st.failed")),
+      f.error ? h("div", { class: "error-text short" }, f.error) : null),
+    h("td", { class: "num opt" }, f.duration_s == null ? "–" : t("unit.s", { n: fmt.num(f.duration_s, 1) })),
+    h("td", { class: "nowrap opt" }, savedText(f.saved)),
+    h("td", { class: "error-text opt" }, f.error || "")));
+  return h("div", { class: "table-wrap" }, h("table", { class: "compact" },
     h("thead", {}, h("tr", {},
-      h("th", {}, t("st.log.time")), h("th", {}, t("st.log.result")), h("th", { class: "num" }, t("st.log.duration")),
-      h("th", {}, t("st.log.saved")), h("th", {}, t("st.log.error")))),
+      h("th", {}, t("st.log.time")), h("th", {}, t("st.log.result")), h("th", { class: "num opt" }, t("st.log.duration")),
+      h("th", { class: "opt" }, t("st.log.saved")), h("th", { class: "opt" }, t("st.log.error")))),
     h("tbody", {}, rows)));
 }
 

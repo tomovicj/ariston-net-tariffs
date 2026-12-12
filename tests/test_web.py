@@ -117,7 +117,8 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         body = await resp.json()
         self.assertGreaterEqual(len(body), 1)  # days without data are not listed
         keys = {"day", "cheap_kwh", "expensive_kwh", "total_kwh", "cheap_share", "estimated_kwh",
-                "by_kind_kwh", "complete", "blocks_seen", "blocks_expected", "cost"}
+                "by_kind_kwh", "complete", "blocks_seen", "blocks_expected", "cost",
+                "cost_cheap", "cost_expensive"}
         self.assertEqual(set(body[0]), keys)
         self.assertAlmostEqual(sum(d["total_kwh"] for d in body), 3.0)
 
@@ -182,6 +183,20 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(1 for b in blocks if b["missing"]), 1)
         self.assertEqual(body["totals"]["blocks_seen"], 12)
         self.assertEqual(body["totals"]["blocks_expected"], 13)
+        self.assertIsNone(blocks[0]["cost"])  # no prices set
+        self.assertIsNone(missing["cost"])
+
+    async def test_api_blocks_cost(self):
+        await self.seed_days()
+        self.cfg.tariff.price_cheap, self.cfg.tariff.price_expensive = 5.0, 10.0
+        client = await self.client(run_collector=False)
+        body = await (await client.get("/api/blocks?day=2026-12-09")).json()
+        first = body["blocks"][0]
+        self.assertEqual(first["cost"], 5.0)  # 1 kWh of today's part, all cheap
+        totals = body["totals"]
+        self.assertAlmostEqual(totals["cost_cheap"], totals["cheap_kwh"] * 5.0, places=1)
+        self.assertAlmostEqual(totals["cost_expensive"], totals["expensive_kwh"] * 10.0, places=1)
+        self.assertAlmostEqual(totals["cost"], totals["cost_cheap"] + totals["cost_expensive"], places=1)
 
     async def test_api_blocks_without_data(self):
         client = await self.client(run_collector=False)

@@ -7,7 +7,7 @@ from typing import Optional
 
 from .. import db
 from ..config import Config
-from ..tariff import DayTotal, daily_totals, expected_blocks, split_block
+from ..tariff import DayTotal, daily_totals, expected_blocks, split_block, tariff_costs
 
 
 def _window(cfg: Config, start_day: dt.date, end_day: dt.date) -> tuple[dt.datetime, dt.datetime]:
@@ -75,15 +75,20 @@ def day_blocks(cfg: Config, day: dt.date) -> dict:
             "total_kwh": None,
             "cheap_kwh": None,
             "expensive_kwh": None,
+            "cost": None,
             "estimated": False,
             "missing": not by_kind,
         }
         if by_kind:
             total = sum(by_kind.values())
             parts = split_block(block_start, hours, total, tariff)
+            cheap_kwh = sum(v for d, cheap, v in parts if d == day and cheap)
+            expensive_kwh = sum(v for d, cheap, v in parts if d == day and not cheap)
+            costs = tariff_costs(cheap_kwh, expensive_kwh, tariff)
             item["total_kwh"] = round(total, 3)
-            item["cheap_kwh"] = round(sum(v for d, cheap, v in parts if d == day and cheap), 3)
-            item["expensive_kwh"] = round(sum(v for d, cheap, v in parts if d == day and not cheap), 3)
+            item["cheap_kwh"] = round(cheap_kwh, 3)
+            item["expensive_kwh"] = round(expensive_kwh, 3)
+            item["cost"] = round(sum(costs), 2) if costs is not None else None
             item["estimated"] = len({cheap for _, cheap, _ in parts}) > 1
         blocks.append(item)
 

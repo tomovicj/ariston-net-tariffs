@@ -95,6 +95,7 @@ td.strong { font-weight: 650; }
 td.nowrap { white-space: nowrap; }
 tfoot th, tfoot td { border-top: 2px solid var(--border); border-bottom: 0; font-weight: 650; color: var(--text); }
 tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+tr.clickable { cursor: pointer; }
 .row-missing td { color: var(--muted); }
 .bar-cell { min-width: 90px; width: 120px; }
 .minibar { display: flex; height: 10px; }
@@ -115,12 +116,47 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); 
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 
+/* long/short label pairs and optional columns: phones show .short and hide .opt */
+.short { display: none; }
+.badges .badge + .badge { margin-left: .25rem; }
+
 @media (max-width: 600px) {
+  body { font-size: 14px; }
+  h1 { font-size: 1.25rem; margin-bottom: .75rem; }
   .container { padding: .75rem; }
-  .chart-box { height: 280px; }
-  .segmented { margin-left: 0; }
+  .card { padding: .8rem; }
+  .chart-box { height: 260px; }
   .facts { grid-template-columns: 1fr; gap: 0; }
   .facts dd { margin-bottom: .5rem; }
+
+  .long, .opt { display: none; }
+  .short { display: revert; }
+
+  /* controls: presets in a 3-column grid, dates as label + input rows */
+  .controls .chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; }
+  .chip, .seg, .btn { padding: .45rem .5rem; text-align: center; }
+  .custom { display: grid; grid-template-columns: auto 1fr; gap: .5rem .6rem; }
+  .custom input[type=date] { width: 100%; font-size: 16px; padding: .4rem .5rem; }
+  .custom button[type=submit] { grid-column: 1 / -1; padding: .5rem; }
+  .segmented { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); margin-left: 0; }
+
+  /* day navigation stays on one row: ‹ Overview Today › */
+  .daynav { flex-wrap: nowrap; }
+  .daynav .btn { flex: 1; min-width: 0; padding-inline: .3rem; }
+  .daynav .btn[rel], .daynav .btn.disabled { flex: 0 0 3rem; }
+
+  .kpis { gap: .5rem; }
+  .kpi { padding: .6rem .7rem; }
+  .kpi-value { font-size: 1.1rem; }
+
+  /* compact tables: fewer columns, small type, badges under the label */
+  table.compact { font-size: 13px; }
+  table.compact th, table.compact td { padding: .4rem .3rem; }
+  table.compact th { font-size: 12px; }
+  table.compact td.period { white-space: nowrap; }
+  table.compact .badges { display: block; line-height: 1.2; }
+  table.compact .badge { font-size: .65rem; padding: 0 .35rem; }
+  table.compact .error-text { min-width: 0; font-size: 12px; margin-top: .2rem; }
 }
 
 .chart-box canvas { max-width: 100%; }

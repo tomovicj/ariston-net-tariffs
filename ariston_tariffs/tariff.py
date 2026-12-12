@@ -63,13 +63,17 @@ class DayTotal:
     def complete(self) -> bool:
         return self.blocks_seen >= self.blocks_expected
 
+    def costs(self, cfg: TariffConfig) -> Optional[tuple[float, float]]:
+        """(cheap, expensive) cost, or None when prices are not set."""
+        return tariff_costs(self.cheap, self.expensive, cfg)
+
     def cost(self, cfg: TariffConfig) -> Optional[float]:
-        if cfg.price_cheap is None or cfg.price_expensive is None:
-            return None
-        return self.cheap * cfg.price_cheap + self.expensive * cfg.price_expensive
+        costs = self.costs(cfg)
+        return None if costs is None else sum(costs)
 
     def as_dict(self, cfg: TariffConfig) -> dict:
-        cost = self.cost(cfg)
+        costs = self.costs(cfg)
+        cost = None if costs is None else sum(costs)
         return {
             "day": self.day.isoformat(),
             "cheap_kwh": round(self.cheap, 3),
@@ -82,7 +86,16 @@ class DayTotal:
             "blocks_seen": self.blocks_seen,
             "blocks_expected": self.blocks_expected,
             "cost": round(cost, 2) if cost is not None else None,
+            "cost_cheap": round(costs[0], 2) if costs is not None else None,
+            "cost_expensive": round(costs[1], 2) if costs is not None else None,
         }
+
+
+def tariff_costs(cheap_kwh: float, expensive_kwh: float, cfg: TariffConfig) -> Optional[tuple[float, float]]:
+    """Cost of cheap and expensive kWh, or None when prices are not set."""
+    if cfg.price_cheap is None or cfg.price_expensive is None:
+        return None
+    return cheap_kwh * cfg.price_cheap, expensive_kwh * cfg.price_expensive
 
 
 def split_block(
@@ -183,8 +196,7 @@ def group_totals(totals: Iterable[DayTotal], group: str, cfg: TariffConfig) -> l
         for d in days:
             for kind, value in d.by_kind.items():
                 by_kind[kind] = by_kind.get(kind, 0.0) + value
-        costs = [d.cost(cfg) for d in days]
-        cost = None if None in costs else sum(costs)
+        costs = tariff_costs(cheap, expensive, cfg)
         out.append(
             {
                 "period": label,
@@ -198,7 +210,9 @@ def group_totals(totals: Iterable[DayTotal], group: str, cfg: TariffConfig) -> l
                 "by_kind_kwh": {str(k): round(v, 3) for k, v in sorted(by_kind.items())},
                 "days_with_data": len(days),
                 "incomplete_days": sum(1 for d in days if not d.complete),
-                "cost": round(cost, 2) if cost is not None else None,
+                "cost": round(sum(costs), 2) if costs is not None else None,
+                "cost_cheap": round(costs[0], 2) if costs is not None else None,
+                "cost_expensive": round(costs[1], 2) if costs is not None else None,
             }
         )
     return out

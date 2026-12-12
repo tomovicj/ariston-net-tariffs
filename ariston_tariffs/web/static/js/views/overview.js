@@ -3,6 +3,7 @@ import { t } from "../i18n.js";
 import * as fmt from "../format.js";
 import { fetchDays } from "../api.js";
 import { overviewChart, chartAvailable } from "../charts.js";
+import { kpi, tariffCards } from "../kpi.js";
 
 const GROUPS = ["day", "week", "month"];
 const PRESETS = [
@@ -72,11 +73,6 @@ function controls(range, config, navigate) {
     error);
 }
 
-function kpi(label, value, sub) {
-  return h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, label), h("div", { class: "kpi-value" }, value),
-    sub ? h("div", { class: "kpi-sub" }, sub) : null);
-}
-
 function summarize(items, group, hasPrice) {
   const sum = (key) => items.reduce((acc, it) => acc + (it[key] || 0), 0);
   const days = group === "day" ? items.length : sum("days_with_data");
@@ -84,66 +80,78 @@ function summarize(items, group, hasPrice) {
   const total = sum("total_kwh");
   return {
     cheap: sum("cheap_kwh"), expensive: sum("expensive_kwh"), total, estimated: sum("estimated_kwh"),
-    cost: hasPrice ? sum("cost") : null, days, incomplete, average: days ? total / days : null,
+    cost: hasPrice ? sum("cost") : null, costCheap: hasPrice ? sum("cost_cheap") : null,
+    costExpensive: hasPrice ? sum("cost_expensive") : null, days, incomplete, average: days ? total / days : null,
     share: total ? sum("cheap_kwh") / total : null,
   };
 }
 
 function kpiCards(s, config) {
+  const perDay = s.days && s.cost != null ? t("ov.kpi.costPerDay", { cost: fmt.money(s.cost / s.days) }) : null;
   const cards = [
-    kpi(t("ov.kpi.total"), fmt.kwh(s.total), t("ov.kpi.daysWithData", { n: s.days })),
-    kpi(t("ov.kpi.cheap"), fmt.kwh(s.cheap), t("ov.kpi.shareOfTotal", { pct: fmt.percent(s.share) })),
-    kpi(t("ov.kpi.expensive"), fmt.kwh(s.expensive), t("ov.kpi.shareOfTotal", { pct: fmt.percent(s.share == null ? null : 1 - s.share) })),
+    kpi(t("ov.kpi.total"), fmt.kwh(s.total), [t("ov.kpi.daysWithData", { n: s.days }),
+      s.incomplete ? t("ov.kpi.incompleteOf", { n: s.incomplete }) : null]),
+    ...tariffCards(s, config, perDay),
   ];
-  if (config.has_price) cards.push(kpi(t("ov.kpi.cost"), fmt.money(s.cost)));
   cards.push(
     kpi(t("ov.kpi.estimated"), fmt.kwh(s.estimated), t("ov.kpi.estimatedHint")),
-    kpi(t("ov.kpi.average"), fmt.kwh(s.average)),
-    kpi(t("ov.kpi.incomplete"), String(s.incomplete)));
+    kpi(t("ov.kpi.average"), fmt.kwh(s.average)));
   return h("section", { class: "kpis" }, cards);
 }
 
 // Chart rows; in day grouping, days without data become gaps.
 function chartRows(items, range) {
   const row = (item) => ({
-    key: item.day, label: fmt.periodLabel(item, range.group),
+    key: item.day, label: fmt.periodLabel(item, range.group), short: fmt.periodShort(item, range.group),
+    tick: fmt.periodTick(item, range.group),
     cheap: item.cheap_kwh, expensive: item.expensive_kwh, share: item.cheap_share,
+    costCheap: item.cost_cheap, costExpensive: item.cost_expensive,
   });
   if (range.group !== "day") return items.map(row);
   const byDay = new Map(items.map((d) => [d.day, d]));
   return fmt.dateRange(range.from, range.to).map((day) =>
     byDay.has(day) ? row(byDay.get(day))
-      : { key: day, label: fmt.weekdayDate(day), cheap: null, expensive: null, share: null });
+      : { key: day, label: fmt.weekdayDate(day), short: fmt.periodShort({ day }, "day"), tick: fmt.periodTick({ day }, "day"),
+        cheap: null, expensive: null, share: null, costCheap: null, costExpensive: null });
 }
 
-function badges(item, group) {
-  const out = [];
+// Today is still running, so it is "today" rather than "incomplete". The estimated badge is left out
+// here: nearly every day has some, the total is in the cards and each block shows it on the day page.
+function badges(item, group, today) {
+  if (group === "day" && item.day === today) return [h("span", { class: "badge info", title: t("ov.badge.todayTitle") }, t("ov.badge.today"))];
   if (group === "day" && !item.complete) {
-    out.push(h("span", { class: "badge warn", title: t("ov.badge.incompleteTitle", { seen: item.blocks_seen, expected: item.blocks_expected }) }, t("ov.badge.incomplete")));
-  } else if (group !== "day" && item.incomplete_days > 0) {
-    out.push(h("span", { class: "badge warn" }, t("ov.badge.incompleteDays", { n: item.incomplete_days })));
+    return [h("span", { class: "badge warn", title: t("ov.badge.incompleteTitle", { seen: item.blocks_seen, expected: item.blocks_expected }) }, t("ov.badge.incomplete"))];
   }
-  if (item.estimated_kwh > 0) {
-    out.push(h("span", { class: "badge info", title: t("ov.badge.estimatedTitle", { kwh: fmt.num(item.estimated_kwh) }) }, t("ov.badge.estimated")));
+  if (group !== "day" && item.incomplete_days > 0) {
+    return [h("span", { class: "badge warn" }, t("ov.badge.incompleteDays", { n: item.incomplete_days }))];
   }
-  return out;
+  return [];
 }
 
-function table(items, range, config, summary) {
-  const reversed = [...items].reverse();
-  const costHead = config.has_price ? h("th", { class: "num" }, t("common.cost")) : null;
+function table(items, range, config, summary, navigate) {
+  // Columns marked "opt" are hidden on phones.
+  const priced = config.has_price;
+  const costCells = (cheap, expensive, total) => (priced ? [
+    h("td", { class: "num opt" }, fmt.money(cheap)),
+    h("td", { class: "num opt" }, fmt.money(expensive)),
+    h("td", { class: "num strong" }, fmt.money(total)),
+  ] : []);
   const biggest = Math.max(...items.map((i) => i.total_kwh), 0) || 1;
-  const rows = reversed.map((item) => {
-    const label = fmt.periodLabel(item, range.group);
-    const first = range.group === "day" ? h("a", { href: `#/day/${item.day}` }, label) : label;
-    return h("tr", {},
-      h("td", {}, first, " ", badges(item, range.group)),
+  const rows = [...items].reverse().map((item) => {
+    const label = [h("span", { class: "long" }, fmt.periodLabel(item, range.group)),
+      h("span", { class: "short" }, fmt.periodShort(item, range.group))];
+    const isDay = range.group === "day";
+    const first = isDay ? h("a", { href: `#/day/${item.day}` }, label) : label;
+    // In day grouping the whole row opens the day (the link stays for keyboard users).
+    const open = isDay ? (e) => { if (!e.target.closest("a")) navigate(`#/day/${item.day}`); } : null;
+    return h("tr", { class: isDay ? "clickable" : null, onclick: open },
+      h("td", { class: "period" }, first, " ", h("span", { class: "badges" }, badges(item, range.group, config.today))),
       h("td", { class: "num" }, fmt.num(item.cheap_kwh)),
       h("td", { class: "num" }, fmt.num(item.expensive_kwh)),
       h("td", { class: "num strong" }, fmt.num(item.total_kwh)),
-      h("td", { class: "num" }, fmt.percent(item.cheap_share)),
-      config.has_price ? h("td", { class: "num" }, fmt.money(item.cost)) : null,
-      h("td", { class: "bar-cell" }, h("div", { class: "minibar" },
+      h("td", { class: "num opt" }, fmt.percent(item.cheap_share)),
+      costCells(item.cost_cheap, item.cost_expensive, item.cost),
+      h("td", { class: "bar-cell opt" }, h("div", { class: "minibar" },
         h("span", { class: "c", style: `width:${(100 * item.cheap_kwh) / biggest}%` }),
         h("span", { class: "e", style: `width:${(100 * item.expensive_kwh) / biggest}%` }))));
   });
@@ -152,13 +160,21 @@ function table(items, range, config, summary) {
     h("td", { class: "num" }, fmt.num(summary.cheap)),
     h("td", { class: "num" }, fmt.num(summary.expensive)),
     h("td", { class: "num strong" }, fmt.num(summary.total)),
-    h("td", { class: "num" }, fmt.percent(summary.share)),
-    config.has_price ? h("td", { class: "num" }, fmt.money(summary.cost)) : null,
-    h("td", {}));
-  return h("div", { class: "table-wrap" }, h("table", {},
+    h("td", { class: "num opt" }, fmt.percent(summary.share)),
+    costCells(summary.costCheap, summary.costExpensive, summary.cost),
+    h("td", { class: "opt" }));
+  const costHeads = priced ? [
+    h("th", { class: "num opt" }, t("common.costCheap")),
+    h("th", { class: "num opt" }, t("common.costExpensive")),
+    h("th", { class: "num" }, t("common.cost")),
+  ] : [];
+  return h("div", { class: "table-wrap" }, h("table", { class: "compact" },
     h("thead", {}, h("tr", {},
-      h("th", {}, t("ov.table.period")), h("th", { class: "num" }, t("ov.kpi.cheap")), h("th", { class: "num" }, t("ov.kpi.expensive")),
-      h("th", { class: "num" }, t("common.total")), h("th", { class: "num" }, t("common.cheapShare")), costHead, h("th", {}))),
+      h("th", {}, t("ov.table.period")),
+      h("th", { class: "num" }, h("span", { class: "long" }, t("ov.kpi.cheap")), h("span", { class: "short" }, t("common.cheap"))),
+      h("th", { class: "num" }, h("span", { class: "long" }, t("ov.kpi.expensive")), h("span", { class: "short" }, t("common.expensive"))),
+      h("th", { class: "num" }, t("common.total")), h("th", { class: "num opt" }, t("common.cheapShare")),
+      costHeads, h("th", { class: "opt" }))),
     h("tbody", {}, rows), h("tfoot", {}, foot)));
 }
 
@@ -192,7 +208,7 @@ export async function render(root, ctx) {
       h("h2", {}, t("ov.chart.title")),
       clickable ? h("p", { class: "hint" }, t("ov.chart.hint")) : null,
       h("div", { class: "chart-box" }, canvas)),
-    h("section", { class: "card" }, table(items, range, config, summary)));
+    h("section", { class: "card" }, table(items, range, config, summary, navigate)));
   if (!chartAvailable()) return;
   const chart = overviewChart(canvas, rows, { onBarClick: clickable ? (row) => row.cheap != null && navigate(`#/day/${row.key}`) : null });
   return () => chart.destroy();

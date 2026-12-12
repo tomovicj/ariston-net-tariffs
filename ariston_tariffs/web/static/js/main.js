@@ -3,6 +3,7 @@ import { h, clear, messageBox } from "./dom.js";
 import { t, getLang, setLang, LANGS } from "./i18n.js";
 import { setTimeZone, dateTime, isDate } from "./format.js";
 import { fetchConfig, fetchStatus } from "./api.js";
+import { NARROW } from "./charts.js";
 import * as overview from "./views/overview.js";
 import * as day from "./views/day.js";
 import * as statusView from "./views/status.js";
@@ -125,6 +126,7 @@ async function start() {
   try { updateStatus(await fetchStatus()); } catch (err) { console.warn(err); }
   window.addEventListener("hashchange", renderRoute);
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderRoute);
+  window.matchMedia(NARROW).addEventListener("change", renderRoute); // charts switch labels on phones
   setInterval(poll, POLL_MS);
   renderRoute();
 }

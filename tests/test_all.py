@@ -129,6 +129,8 @@ class GroupTotalsTests(unittest.TestCase):
         self.assertAlmostEqual(week["total_kwh"], sum(d.total for d in days), places=3)
         self.assertAlmostEqual(week["cheap_kwh"] + week["expensive_kwh"], week["total_kwh"], places=3)
         self.assertIsNone(week["cost"])
+        self.assertIsNone(week["cost_cheap"])
+        self.assertIsNone(week["cost_expensive"])
         months = group_totals(days, "month", cfg)
         self.assertEqual([(m["period"], m["start"], m["end"]) for m in months],
                          [("2026-11", "2026-11-01", "2026-11-30"), ("2026-12", "2026-12-01", "2026-12-31")])
@@ -141,6 +143,9 @@ class GroupTotalsTests(unittest.TestCase):
         week = group_totals(days, "week", cfg)[0]
         expected = sum(d.cost(cfg) for d in days)
         self.assertAlmostEqual(week["cost"], expected, places=1)
+        self.assertAlmostEqual(week["cost_cheap"], week["cheap_kwh"] * 5.0, places=1)
+        self.assertAlmostEqual(week["cost_expensive"], week["expensive_kwh"] * 10.0, places=1)
+        self.assertAlmostEqual(week["cost_cheap"] + week["cost_expensive"], week["cost"], places=1)
         self.assertAlmostEqual(week["cheap_share"], week["cheap_kwh"] / week["total_kwh"], places=3)
         self.assertEqual(week["by_kind_kwh"], {"20": week["total_kwh"]})
         self.assertGreaterEqual(week["incomplete_days"], 0)

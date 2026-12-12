@@ -3,6 +3,7 @@ import { t, kindLabel } from "../i18n.js";
 import * as fmt from "../format.js";
 import { fetchBlocks } from "../api.js";
 import { blocksChart, blockColors, chartAvailable } from "../charts.js";
+import { kpi, tariffCards } from "../kpi.js";
 
 function blockKind(b) {
   if (b.missing) return "missing";
@@ -11,6 +12,7 @@ function blockKind(b) {
 }
 
 const blockRange = (b) => `${fmt.clock(b.start_local)} – ${fmt.clock(b.end_local)}`;
+const blockShort = (b) => `${fmt.clock(b.start_local).slice(0, 2)}–${fmt.clock(b.end_local).slice(0, 2)}`;
 const isPartial = (b, config) => !b.missing && Object.keys(b.by_kind_kwh).length < config.kinds.length;
 
 function nav(day, config) {
@@ -18,29 +20,24 @@ function nav(day, config) {
   const next = fmt.addDays(day, 1);
   const hasNext = next <= config.today;
   return h("div", { class: "daynav" },
-    h("a", { class: "btn", href: `#/day/${prev}`, rel: "prev" }, `‹ ${t("day.prev")}`),
+    h("a", { class: "btn", href: `#/day/${prev}`, rel: "prev", "aria-label": t("day.prev") }, "‹ ", h("span", { class: "long" }, t("day.prev"))),
     h("a", { class: "btn", href: "#/" }, t("nav.overview")),
     day !== config.today ? h("a", { class: "btn", href: `#/day/${config.today}` }, t("day.today")) : null,
-    hasNext ? h("a", { class: "btn", href: `#/day/${next}`, rel: "next" }, `${t("day.next")} ›`)
-      : h("span", { class: "btn disabled", "aria-disabled": "true" }, `${t("day.next")} ›`));
-}
-
-function kpi(label, value, sub) {
-  return h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, label), h("div", { class: "kpi-value" }, value),
-    sub ? h("div", { class: "kpi-sub" }, sub) : null);
+    hasNext ? h("a", { class: "btn", href: `#/day/${next}`, rel: "next", "aria-label": t("day.next") }, h("span", { class: "long" }, t("day.next")), " ›")
+      : h("span", { class: "btn disabled", "aria-disabled": "true" }, h("span", { class: "long" }, t("day.next")), " ›"));
 }
 
 function kpiCards(totals, config) {
   const cards = [
-    kpi(t("ov.kpi.total"), fmt.kwh(totals.total_kwh)),
-    kpi(t("ov.kpi.cheap"), fmt.kwh(totals.cheap_kwh), t("ov.kpi.shareOfTotal", { pct: fmt.percent(totals.cheap_share) })),
-    kpi(t("ov.kpi.expensive"), fmt.kwh(totals.expensive_kwh)),
+    kpi(t("ov.kpi.total"), fmt.kwh(totals.total_kwh), [
+      t("day.kpi.blocksOf", { seen: totals.blocks_seen, expected: totals.blocks_expected }),
+      totals.estimated_kwh > 0 ? t("day.kpi.estimatedOf", { kwh: fmt.kwh(totals.estimated_kwh) }) : null]),
+    ...tariffCards({
+      cheap: totals.cheap_kwh, expensive: totals.expensive_kwh, share: totals.cheap_share,
+      cost: totals.cost, costCheap: totals.cost_cheap, costExpensive: totals.cost_expensive,
+    }, config),
   ];
-  if (config.has_price) cards.push(kpi(t("ov.kpi.cost"), fmt.money(totals.cost)));
   for (const kind of config.kinds) cards.push(kpi(kindLabel(kind), fmt.kwh(totals.by_kind_kwh[kind] ?? 0)));
-  cards.push(
-    kpi(t("ov.kpi.estimated"), fmt.kwh(totals.estimated_kwh), t("ov.kpi.estimatedHint")),
-    kpi(t("day.kpi.blocks"), `${totals.blocks_seen} / ${totals.blocks_expected}`));
   return h("section", { class: "kpis" }, cards);
 }
 
@@ -63,9 +60,10 @@ function chartBars(blocks, config) {
       `${t("common.total")}: ${fmt.kwh(b.total_kwh)}`,
       ...config.kinds.filter((k) => k in b.by_kind_kwh).map((k) => `${kindLabel(k)}: ${fmt.kwh(b.by_kind_kwh[k])}`),
       t("day.tip.partOfBlock", { cheap: fmt.kwh(b.cheap_kwh), expensive: fmt.kwh(b.expensive_kwh) }),
+      ...(b.cost != null ? [`${t("common.cost")}: ${fmt.money(b.cost)}`] : []),
       ...(b.estimated ? [t("day.badge.estimated")] : []),
     ];
-    return { label: blockRange(b), value: b.missing ? Math.max(peak * 0.06, 0.05) : b.total_kwh, kind: blockKind(b), tooltip };
+    return { label: blockRange(b), axis: blockShort(b), short: fmt.clock(b.start_local).slice(0, 2), value: b.missing ? Math.max(peak * 0.06, 0.05) : b.total_kwh, kind: blockKind(b), tooltip };
   });
 }
 
@@ -77,28 +75,33 @@ function noteBadges(b, config) {
   return out;
 }
 
+// Per-kind columns ("opt") are hidden on phones; the day's per-kind totals are in the cards.
 function blockTable(blocks, config) {
+  const priced = config.has_price;
   const rows = blocks.map((b) => h("tr", { class: b.missing ? "row-missing" : null },
-    h("td", {}, blockRange(b)),
-    config.kinds.map((k) => h("td", { class: "num" }, b.missing ? "–" : fmt.num(b.by_kind_kwh[k]))),
+    h("td", { class: "period" }, h("span", { class: "long" }, blockRange(b)), h("span", { class: "short" }, blockShort(b)),
+      " ", h("span", { class: "badges" }, noteBadges(b, config))),
+    config.kinds.map((k) => h("td", { class: "num opt" }, b.missing ? "–" : fmt.num(b.by_kind_kwh[k]))),
     h("td", { class: "num strong" }, fmt.num(b.total_kwh)),
     h("td", { class: "num" }, fmt.num(b.cheap_kwh)),
     h("td", { class: "num" }, fmt.num(b.expensive_kwh)),
-    h("td", {}, noteBadges(b, config))));
-  return h("div", { class: "table-wrap" }, h("table", {},
+    priced ? h("td", { class: "num strong" }, fmt.money(b.cost)) : null));
+  return h("div", { class: "table-wrap" }, h("table", { class: "compact" },
     h("thead", {}, h("tr", {},
       h("th", {}, t("day.table.block")),
-      config.kinds.map((k) => h("th", { class: "num" }, `${kindLabel(k)} ${t("common.kwh")}`)),
+      config.kinds.map((k) => h("th", { class: "num opt" }, `${kindLabel(k)} ${t("common.kwh")}`)),
       h("th", { class: "num" }, t("common.total")),
-      h("th", { class: "num" }, t("day.table.cheap")), h("th", { class: "num" }, t("day.table.expensive")),
-      h("th", {}, t("day.table.note")))),
+      h("th", { class: "num" }, h("span", { class: "long" }, t("day.table.cheap")), h("span", { class: "short" }, t("common.cheap"))),
+      h("th", { class: "num" }, h("span", { class: "long" }, t("day.table.expensive")), h("span", { class: "short" }, t("common.expensive"))),
+      priced ? h("th", { class: "num" }, t("common.cost")) : null)),
     h("tbody", {}, rows)));
 }
 
 export async function render(root, ctx) {
   const { config, day } = ctx;
   const body = h("div", {}, messageBox("info", t("common.loading")));
-  root.append(h("h1", {}, t("day.title", { date: fmt.longDate(day) })), nav(day, config), body);
+  const date = fmt.longDate(day);
+  root.append(h("h1", {}, t("day.title", { date: date[0].toUpperCase() + date.slice(1) })), nav(day, config), body);
 
   let data;
   try {

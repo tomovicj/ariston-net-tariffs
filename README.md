@@ -122,12 +122,12 @@ The page is a small single-page app (plain JavaScript, no build step) in English
 
 The page reads everything from the JSON API:
 
-- `/api/days?from=2026-12-01&to=2026-12-31` returns JSON per day with `cheap_kwh`, `expensive_kwh`, `total_kwh`, `cheap_share`, `estimated_kwh`, `by_kind_kwh`, `complete` and `cost`. Add `group=week` or `group=month` to get one entry per ISO week or calendar month, with `days_with_data` and `incomplete_days`. A range can be up to 366 days.
-- `/api/blocks?day=2026-12-10` returns the blocks of one local day: `start_local`, `end_local`, `by_kind_kwh`, `total_kwh`, the `cheap_kwh` and `expensive_kwh` that fall on that day, and the flags `estimated` and `missing`.
+- `/api/days?from=2026-12-01&to=2026-12-31` returns JSON per day with `cheap_kwh`, `expensive_kwh`, `total_kwh`, `cheap_share`, `estimated_kwh`, `by_kind_kwh`, `complete`, and `cost` split into `cost_cheap` and `cost_expensive`. Add `group=week` or `group=month` to get one entry per ISO week or calendar month, with `days_with_data` and `incomplete_days`. A range can be up to 366 days.
+- `/api/blocks?day=2026-12-10` returns the blocks of one local day: `start_local`, `end_local`, `by_kind_kwh`, `total_kwh`, the `cheap_kwh` and `expensive_kwh` that fall on that day, their `cost`, and the flags `estimated` and `missing`.
 - `/api/status` returns the health, the last fetch, the last successful fetch and the last 50 entries of the fetch log.
 - `/api/config` returns the settings the page needs: time zone, cheap windows, prices, kinds and block hours. It never returns the login.
 
-If you set `price_cheap` and `price_expensive` in `config.toml`, cost appears in the cards and tables. It is a simple price per kWh, so tiered pricing is not included.
+If you set `price_cheap` and `price_expensive` in `config.toml`, the page shows the cost of each tariff and the total cost in the cards, tables and chart tooltips. It is a simple price per kWh, so tiered pricing is not included.
 
 ## Run without Docker
 
