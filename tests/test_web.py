@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import os
 import tempfile
 import unittest
@@ -47,32 +48,65 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(client.close)
         return client
 
-    async def test_page_renders(self):
-        self.log()
+    async def test_index_and_static(self):
         client = await self.client(run_collector=False)
         resp = await client.get("/")
         self.assertEqual(resp.status, 200)
-        text = await resp.text()
-        self.assertIn("Heat pump consumption by tariff", text)
-        self.assertIn("Last successful fetch", text)
-        self.assertIn("5 min ago", text)
-        self.assertNotIn("Warning", text)
-        self.assertIn("<b>3.00</b>", text)
+        self.assertTrue(resp.content_type.startswith("text/html"))
+        self.assertIn("js/main.js", await resp.text())
+        self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+        resp = await client.get("/static/js/main.js")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+        self.assertEqual((await client.get("/static/nope.js")).status, 404)
+        self.assertNotIn("Cache-Control", (await client.get("/api/config")).headers)
 
-    async def test_page_shows_escaped_failure(self):
+    async def test_index_ignores_days_query(self):
+        client = await self.client(run_collector=False)
+        self.assertEqual((await client.get("/?days=60")).status, 200)
+
+    async def test_api_status(self):
+        self.log(ok=False, error="LoginError: <b>bad</b>", age=dt.timedelta(minutes=20))
+        self.log(age=dt.timedelta(minutes=10))
         self.log(ok=False, error="LoginError: <b>bad</b>")
         client = await self.client(run_collector=False)
-        text = await (await client.get("/")).text()
-        self.assertIn("Last successful fetch: never", text)
-        self.assertIn("Warning", text)
-        self.assertIn("&lt;b&gt;bad&lt;/b&gt;", text)
-        self.assertNotIn("<b>bad</b>", text)
+        body = await (await client.get("/api/status")).json()
+        self.assertEqual(body["health"]["status"], "ok")
+        self.assertEqual(body["health"]["last_error"], "LoginError: <b>bad</b>")
+        self.assertTrue(body["last_success"]["ok"])
+        self.assertFalse(body["last_fetch"]["ok"])
+        self.assertEqual(body["last_fetch"]["error"], "LoginError: <b>bad</b>")  # raw, not escaped
+        self.assertEqual(len(body["fetches"]), 3)
+        self.assertEqual(body["fetches"][0], body["last_fetch"])  # newest first
+        self.assertEqual(body["fetches"][0]["duration_s"], 3.0)
+        self.assertEqual(
+            set(body["fetches"][0]), {"started_at", "finished_at", "duration_s", "ok", "error", "saved"}
+        )
 
-    async def test_page_days_clamped_and_validated(self):
+    async def test_api_status_empty(self):
         client = await self.client(run_collector=False)
-        self.assertEqual((await client.get("/?days=0")).status, 200)
-        self.assertEqual((await client.get("/?days=99999")).status, 200)
-        self.assertEqual((await client.get("/?days=abc")).status, 400)
+        body = await (await client.get("/api/status")).json()
+        self.assertIsNone(body["last_success"])
+        self.assertIsNone(body["last_fetch"])
+        self.assertEqual(body["fetches"], [])
+
+    async def test_api_config_has_no_secrets(self):
+        self.cfg.username, self.cfg.password, self.cfg.gateway = "me@x.com", "hunter2", "GW123"
+        self.cfg.tariff.price_cheap, self.cfg.tariff.price_expensive = 5.0, 10.0
+        client = await self.client(run_collector=False)
+        text = await (await client.get("/api/config")).text()
+        for secret in ("me@x.com", "hunter2", "GW123", self.path):
+            self.assertNotIn(secret, text)
+        body = json.loads(text)
+        self.assertEqual(body["cheap_windows"], [["22:00", "06:00"]])
+        self.assertEqual(body["kinds"], [20, 21])
+        self.assertTrue(body["has_price"])
+        self.assertEqual((body["price_cheap"], body["price_expensive"]), (5.0, 10.0))
+        self.assertEqual(
+            (body["timezone"], body["block_hours"], body["fetch_minute"], body["max_days"]),
+            ("Europe/Belgrade", 2, 40, 366),
+        )
+        self.assertEqual(body["today"], dt.datetime.now(self.cfg.tariff.zone).date().isoformat())
 
     async def test_api_days_shape(self):
         client = await self.client(run_collector=False)
@@ -86,6 +120,83 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 "by_kind_kwh", "complete", "blocks_seen", "blocks_expected", "cost"}
         self.assertEqual(set(body[0]), keys)
         self.assertAlmostEqual(sum(d["total_kwh"] for d in body), 3.0)
+
+    async def seed_days(self):
+        """kinds 20 and 21: every block of Dec 7 to Dec 13 2026 (Mon to Sun), 1 kWh each."""
+        conn = db.connect(self.path)
+        start = dt.datetime(2026, 12, 6, 22, tzinfo=UTC)  # 23:00 local on Dec 6
+        for kind in (20, 21):
+            db.upsert_blocks(
+                conn, kind, 2, [(start + dt.timedelta(hours=2 * i), 1.0) for i in range(7 * 12)], self.now
+            )
+        conn.commit()
+        conn.close()
+
+    async def test_api_days_groups(self):
+        await self.seed_days()
+        client = await self.client(run_collector=False)
+        query = {"from": "2026-12-07", "to": "2026-12-13"}
+        days = await (await client.get("/api/days", params=query)).json()
+        for group in ("week", "month"):
+            rows = await (await client.get("/api/days", params={**query, "group": group})).json()
+            self.assertAlmostEqual(
+                sum(r["total_kwh"] for r in rows), sum(d["total_kwh"] for d in days), places=2
+            )
+        weeks = await (await client.get("/api/days", params={**query, "group": "week"})).json()
+        self.assertEqual([w["period"] for w in weeks], ["2026-W50"])
+        self.assertEqual((weeks[0]["start"], weeks[0]["end"]), ("2026-12-07", "2026-12-13"))
+        months = await (await client.get("/api/days", params={**query, "group": "month"})).json()
+        self.assertEqual((months[0]["period"], months[0]["end"]), ("2026-12", "2026-12-31"))
+        explicit = await (await client.get("/api/days", params={**query, "group": "day"})).json()
+        self.assertEqual(explicit, days)
+
+    async def test_api_days_bad_group(self):
+        client = await self.client(run_collector=False)
+        self.assertEqual((await client.get("/api/days?group=year")).status, 400)
+
+    async def test_api_blocks(self):
+        await self.seed_days()
+        conn = db.connect(self.path)  # make one block missing for both kinds
+        conn.execute("DELETE FROM blocks WHERE start_utc = ?", ("2026-12-09T10:00:00+00:00",))
+        conn.commit()
+        conn.close()
+        client = await self.client(run_collector=False)
+        resp = await client.get("/api/blocks?day=2026-12-09")
+        self.assertEqual(resp.status, 200)
+        body = await resp.json()
+        self.assertEqual(body["day"], "2026-12-09")
+        blocks = body["blocks"]
+        self.assertEqual(len(blocks), 13)  # winter: 23:00 to 01:00 local up to 23:00 to 01:00
+        self.assertEqual(blocks[0]["start_local"], "2026-12-08T23:00:00+01:00")
+        self.assertEqual(blocks[0]["end_local"], "2026-12-09T01:00:00+01:00")
+        self.assertEqual(blocks[0]["by_kind_kwh"], {"20": 1.0, "21": 1.0})
+        self.assertEqual(blocks[0]["total_kwh"], 2.0)
+        self.assertEqual((blocks[0]["cheap_kwh"], blocks[0]["expensive_kwh"]), (1.0, 0.0))  # only 00-01 is today
+        self.assertFalse(blocks[0]["estimated"])
+        mixed = next(b for b in blocks if b["start_local"].startswith("2026-12-09T21:00"))
+        self.assertTrue(mixed["estimated"])  # 21:00 to 23:00 crosses 22:00
+        missing = next(b for b in blocks if b["start_utc"] == "2026-12-09T10:00:00+00:00")
+        self.assertTrue(missing["missing"])
+        self.assertEqual(missing["by_kind_kwh"], {})
+        self.assertIsNone(missing["total_kwh"])
+        self.assertEqual(sum(1 for b in blocks if b["missing"]), 1)
+        self.assertEqual(body["totals"]["blocks_seen"], 12)
+        self.assertEqual(body["totals"]["blocks_expected"], 13)
+
+    async def test_api_blocks_without_data(self):
+        client = await self.client(run_collector=False)
+        body = await (await client.get("/api/blocks?day=2020-01-01")).json()
+        self.assertIsNone(body["totals"])
+        self.assertTrue(all(b["missing"] for b in body["blocks"]))
+
+    async def test_api_blocks_bad_day(self):
+        client = await self.client(run_collector=False)
+        for query in ("", "?day=", "?day=nonsense", "?day=2026-13-40"):
+            resp = await client.get(f"/api/blocks{query}")
+            self.assertEqual(resp.status, 400, query)
+            self.assertTrue(resp.content_type.startswith("text/plain"))
+            self.assertTrue((await resp.text()).startswith("Bad request: "))
+
 
     async def test_api_bad_input(self):
         client = await self.client(run_collector=False)
@@ -104,7 +215,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_healthz_ok(self):
         self.log(age=dt.timedelta(minutes=30))
-        with mock.patch.object(web.scheduler, "run_scheduler", _idle):
+        with mock.patch.object(web.app.scheduler, "run_scheduler", _idle):
             client = await self.client()
             resp = await client.get("/healthz")
         self.assertEqual(resp.status, 200)
@@ -115,7 +226,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_healthz_starting_then_stale(self):
         self.log(ok=False, error="boom")
-        with mock.patch.object(web.scheduler, "run_scheduler", _idle):
+        with mock.patch.object(web.app.scheduler, "run_scheduler", _idle):
             client = await self.client()
             resp = await client.get("/healthz")
             self.assertEqual(resp.status, 200)
@@ -128,7 +239,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_healthz_stale_when_success_old(self):
         self.log(age=dt.timedelta(hours=4))
-        with mock.patch.object(web.scheduler, "run_scheduler", _idle):
+        with mock.patch.object(web.app.scheduler, "run_scheduler", _idle):
             client = await self.client(uptime=dt.timedelta(days=1))
             resp = await client.get("/healthz")
         self.assertEqual(resp.status, 503)
@@ -151,7 +262,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 cancelled.set()
                 raise
 
-        with mock.patch.object(web.scheduler, "run_scheduler", fake):
+        with mock.patch.object(web.app.scheduler, "run_scheduler", fake):
             client = await self.client()
             await asyncio.wait_for(started.wait(), 2)
             self.assertFalse(cancelled.is_set())
@@ -160,7 +271,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_scheduler_without_collector(self):
         run = mock.Mock()
-        with mock.patch.object(web.scheduler, "run_scheduler", run):
+        with mock.patch.object(web.app.scheduler, "run_scheduler", run):
             await self.client(run_collector=False)
         run.assert_not_called()
 

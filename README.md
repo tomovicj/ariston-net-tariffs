@@ -2,10 +2,10 @@
 
 Track how much electricity an Ariston heat pump uses each day, split into the **cheap (night) tariff** and the **expensive (day) tariff**.
 
-The official Ariston NET app shows consumption, but it can't split it by tariff. This tool reads the same data from the Ariston NET cloud, keeps it in a local SQLite database, and shows a daily table in a small web page.
+The official Ariston NET app shows consumption, but it can't split it by tariff. This tool reads the same data from the Ariston NET cloud, keeps it in a local SQLite database, and shows it in a small web page with charts and tables.
 
 - A background task fetches consumption blocks from Ariston NET every hour and stores them.
-- A web server shows a daily table and a JSON API.
+- A web server shows a page with charts and tables, and a JSON API.
 - Both run in one process, in one Docker container.
 
 > This is an unofficial project. It is not affiliated with or endorsed by Ariston. It uses the community library [`ariston`](https://github.com/fustom/python-ariston-api), which talks to the same cloud API as the app. The API is not documented and can change.
@@ -114,10 +114,20 @@ The app fetches once an hour, at the minute set in `[collector] minute` (default
 
 ### The web page and API
 
-- `/?days=60` shows the last 60 days.
-- `/api/days?from=2026-12-01&to=2026-12-31` returns JSON per day with `cheap_kwh`, `expensive_kwh`, `total_kwh`, `cheap_share`, `estimated_kwh`, `by_kind_kwh`, `complete` and `cost`.
+The page is a small single-page app (plain JavaScript, no build step) in English or Serbian, with a switch in the header. It has three views:
 
-If you set `price_cheap` and `price_expensive` in `config.toml`, a cost column appears. It is a simple price per kWh, so tiered pricing is not included.
+- **Overview** (`/#/`): presets (7, 30 or 90 days, this month, last month, this year) or your own date range, grouped by day, week or month. It shows summary cards, a stacked chart of cheap and expensive kWh with the cheap share, and a table. The range and grouping are in the address, so you can bookmark a view. `/?days=60` still opens the last 60 days. Click a day in the chart or the table to open it.
+- **Day** (`/#/day/2026-12-10`): the 2-hour blocks of one day. For each block it shows its tariff, the kWh per kind, whether it was split by time (estimated) and whether it is missing.
+- **Status** (`/#/status`): health, the last successful fetch, the last error, the settings in use and the fetch log.
+
+The page reads everything from the JSON API:
+
+- `/api/days?from=2026-12-01&to=2026-12-31` returns JSON per day with `cheap_kwh`, `expensive_kwh`, `total_kwh`, `cheap_share`, `estimated_kwh`, `by_kind_kwh`, `complete` and `cost`. Add `group=week` or `group=month` to get one entry per ISO week or calendar month, with `days_with_data` and `incomplete_days`. A range can be up to 366 days.
+- `/api/blocks?day=2026-12-10` returns the blocks of one local day: `start_local`, `end_local`, `by_kind_kwh`, `total_kwh`, the `cheap_kwh` and `expensive_kwh` that fall on that day, and the flags `estimated` and `missing`.
+- `/api/status` returns the health, the last fetch, the last successful fetch and the last 50 entries of the fetch log.
+- `/api/config` returns the settings the page needs: time zone, cheap windows, prices, kinds and block hours. It never returns the login.
+
+If you set `price_cheap` and `price_expensive` in `config.toml`, cost appears in the cards and tables. It is a simple price per kWh, so tiered pricing is not included.
 
 ## Run without Docker
 
@@ -171,6 +181,7 @@ python -m unittest discover -s tests -t .
 ## Credits
 
 - [fustom/python-ariston-api](https://github.com/fustom/python-ariston-api) for the Ariston NET client
+- [Chart.js](https://www.chartjs.org) (MIT) for the charts, bundled in `ariston_tariffs/web/static/vendor`
 - [fustom/ariston-remotethermo-home-assistant-v3](https://github.com/fustom/ariston-remotethermo-home-assistant-v3) for the work on how the consumption blocks are timed
 
 ## License
