@@ -45,8 +45,13 @@ def recent_fetches(cfg: Config, limit: int = 50) -> list[db.FetchRecord]:
         conn.close()
 
 
-def day_blocks(cfg: Config, day: dt.date) -> dict:
-    """Every expected block that overlaps a local day, with its kWh and tariff split."""
+def day_blocks(cfg: Config, day: dt.date, now: Optional[dt.datetime] = None) -> dict:
+    """Every expected block that overlaps a local day, with its kWh and tariff split.
+
+    A block without data is `pending` while it has not ended yet (today's later blocks),
+    and `missing` once it has.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
     tariff = cfg.tariff
     zone = tariff.zone
     hours = cfg.block_hours
@@ -85,7 +90,8 @@ def day_blocks(cfg: Config, day: dt.date) -> dict:
             "expensive_kwh": None,
             "cost": None,
             "estimated": False,
-            "missing": not by_kind,
+            "missing": not by_kind and block_end <= now,
+            "pending": not by_kind and block_end > now,
         }
         if by_kind:
             block_kwh = sum(by_kind.values())

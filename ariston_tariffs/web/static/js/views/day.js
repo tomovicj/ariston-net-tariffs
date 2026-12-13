@@ -13,7 +13,8 @@ function blockKind(b) {
 
 const blockRange = (b) => `${fmt.clock(b.start_local)} – ${fmt.clock(b.end_local)}`;
 const blockShort = (b) => `${fmt.clock(b.start_local).slice(0, 2)}–${fmt.clock(b.end_local).slice(0, 2)}`;
-const isPartial = (b, config) => !b.missing && Object.keys(b.by_kind_kwh).length < config.kinds.length;
+const noData = (b) => b.missing || b.pending;
+const isPartial = (b, config) => !noData(b) && Object.keys(b.by_kind_kwh).length < config.kinds.length;
 const crossesMidnight = (b) => b.in_day_share < 1;
 
 function nav(day, config) {
@@ -60,7 +61,7 @@ function legend() {
 function chartBars(blocks, config) {
   const peak = Math.max(...blocks.map((b) => b.block_kwh || 0), 0);
   return blocks.map((b) => {
-    const tooltip = b.missing ? [t("common.noData")] : [
+    const tooltip = b.pending ? [t("day.badge.pending")] : b.missing ? [t("common.noData")] : [
       t("day.tip.thisDay", { kwh: fmt.kwh(b.total_kwh) }),
       ...(crossesMidnight(b) ? [t("day.tip.wholeBlock", { kwh: fmt.kwh(b.block_kwh), pct: fmt.percent(b.in_day_share) })] : []),
       ...config.kinds.filter((k) => k in b.by_kind_kwh).map((k) => `${kindLabel(k)}: ${fmt.kwh(b.by_kind_kwh[k])}`),
@@ -70,8 +71,9 @@ function chartBars(blocks, config) {
     ];
     return {
       label: blockRange(b), axis: blockShort(b), short: fmt.clock(b.start_local).slice(0, 2),
-      value: b.missing ? Math.max(peak * 0.06, 0.05) : b.total_kwh,
-      rest: b.missing ? 0 : Math.max(0, b.block_kwh - b.total_kwh),
+      // A missing block gets a short grey bar; one that has not ended yet gets none.
+      value: b.pending ? 0 : b.missing ? Math.max(peak * 0.06, 0.05) : b.total_kwh,
+      rest: noData(b) ? 0 : Math.max(0, b.block_kwh - b.total_kwh),
       kind: blockKind(b), tooltip,
     };
   });
@@ -80,6 +82,7 @@ function chartBars(blocks, config) {
 function noteBadges(b, config) {
   const out = [];
   if (b.missing) out.push(h("span", { class: "badge danger" }, t("day.badge.missing")));
+  if (b.pending) out.push(h("span", { class: "badge neutral" }, t("day.badge.pending")));
   if (b.estimated) out.push(h("span", { class: "badge info", title: t("ov.badge.estimatedTitle", { kwh: fmt.num(b.total_kwh) }) }, t("day.badge.estimated")));
   if (isPartial(b, config)) out.push(h("span", { class: "badge warn" }, t("day.badge.partial")));
   if (crossesMidnight(b)) {
@@ -92,10 +95,10 @@ function noteBadges(b, config) {
 // Per-kind columns ("opt") are hidden on phones; the day's per-kind totals are in the cards.
 function blockTable(blocks, config) {
   const priced = config.has_price;
-  const rows = blocks.map((b) => h("tr", { class: b.missing ? "row-missing" : null },
+  const rows = blocks.map((b) => h("tr", { class: noData(b) ? "row-missing" : null },
     h("td", { class: "period" }, h("span", { class: "long" }, blockRange(b)), h("span", { class: "short" }, blockShort(b)),
       " ", h("span", { class: "badges" }, noteBadges(b, config))),
-    config.kinds.map((k) => h("td", { class: "num opt" }, b.missing ? "–" : fmt.num(b.by_kind_kwh[k]))),
+    config.kinds.map((k) => h("td", { class: "num opt" }, noData(b) ? "–" : fmt.num(b.by_kind_kwh[k]))),
     h("td", { class: "num strong" }, fmt.num(b.total_kwh)),
     h("td", { class: "num" }, fmt.num(b.cheap_kwh)),
     h("td", { class: "num" }, fmt.num(b.expensive_kwh)),

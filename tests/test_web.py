@@ -13,6 +13,7 @@ from unittest import mock
 from aiohttp.test_utils import TestClient, TestServer
 
 from ariston_tariffs import db, web
+from ariston_tariffs.web import queries as web_queries
 from ariston_tariffs.config import Config
 
 UTC = dt.timezone.utc
@@ -211,6 +212,20 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         body = await (await client.get("/api/blocks?day=2020-01-01")).json()
         self.assertIsNone(body["totals"])
         self.assertTrue(all(b["missing"] for b in body["blocks"]))
+
+    async def test_blocks_not_over_yet_are_pending(self):
+        await self.seed_days()
+        conn = db.connect(self.path)  # today is 2026-12-09, it is 10:30 UTC, and data ends at 08:00 UTC
+        conn.execute("DELETE FROM blocks WHERE start_utc >= ?", ("2026-12-09T08:00:00+00:00",))
+        conn.commit()
+        conn.close()
+        now = dt.datetime(2026, 12, 9, 10, 30, tzinfo=dt.timezone.utc)
+        blocks = web_queries.day_blocks(self.cfg, dt.date(2026, 12, 9), now=now)["blocks"]
+        state = {b["start_utc"][11:16]: (b["missing"], b["pending"]) for b in blocks}
+        self.assertEqual(state["06:00"], (False, False))  # has data
+        self.assertEqual(state["08:00"], (True, False))   # ended at 10:00 without data
+        self.assertEqual(state["10:00"], (False, True))   # still running
+        self.assertEqual(state["22:00"], (False, True))   # later today
 
     async def test_api_blocks_bad_day(self):
         client = await self.client(run_collector=False)
