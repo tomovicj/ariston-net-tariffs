@@ -219,13 +219,24 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         conn.execute("DELETE FROM blocks WHERE start_utc >= ?", ("2026-12-09T08:00:00+00:00",))
         conn.commit()
         conn.close()
-        now = dt.datetime(2026, 12, 9, 10, 30, tzinfo=dt.timezone.utc)
-        blocks = web_queries.day_blocks(self.cfg, dt.date(2026, 12, 9), now=now)["blocks"]
-        state = {b["start_utc"][11:16]: (b["missing"], b["pending"]) for b in blocks}
-        self.assertEqual(state["06:00"], (False, False))  # has data
-        self.assertEqual(state["08:00"], (True, False))   # ended at 10:00 without data
-        self.assertEqual(state["10:00"], (False, True))   # still running
-        self.assertEqual(state["22:00"], (False, True))   # later today
+        now = dt.datetime(2026, 12, 9, 12, 30, tzinfo=dt.timezone.utc)
+        cutoff = dt.datetime(2026, 12, 9, 10, 40, tzinfo=dt.timezone.utc)  # last successful fetch
+        blocks = web_queries.day_blocks(self.cfg, dt.date(2026, 12, 9), now=now, cutoff=cutoff)["blocks"]
+        state = {b["start_utc"][11:16]: (b["missing"], b["pending"], b["ended"]) for b in blocks}
+        self.assertEqual(state["06:00"], (False, False, True))  # has data
+        self.assertEqual(state["08:00"], (True, False, True))   # ended at 10:00, before the fetch, no data
+        self.assertEqual(state["10:00"], (False, True, True))   # ended at 12:00, waits for the next fetch
+        self.assertEqual(state["12:00"], (False, True, False))  # still running
+        self.assertEqual(state["22:00"], (False, True, False))  # later today
+
+    def test_open_from_waits_for_the_fetch_after_the_last_block(self):
+        # Winter: the last block of Dec 9 is 23:00 to 01:00 local, ending 00:00 UTC on Dec 10.
+        today = dt.date(2026, 12, 10)
+        at = lambda h, m: dt.datetime(2026, 12, 9, h, m, tzinfo=dt.timezone.utc)
+        self.assertEqual(web_queries.open_from(self.cfg, today, None), today)
+        self.assertEqual(web_queries.open_from(self.cfg, today, at(23, 40)), dt.date(2026, 12, 9))  # 00:40 local
+        self.assertEqual(web_queries.open_from(self.cfg, today, at(23, 40) + dt.timedelta(hours=1)), today)
+        self.assertEqual(web_queries.open_from(self.cfg, today, at(10, 40) - dt.timedelta(days=2)), dt.date(2026, 12, 7))
 
     async def test_api_blocks_bad_day(self):
         client = await self.client(run_collector=False)

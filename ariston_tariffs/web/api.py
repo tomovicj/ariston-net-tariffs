@@ -99,10 +99,15 @@ async def api_days(request: web.Request) -> web.Response:
         raise _bad_request("'to' is before 'from'")
     if (end - start).days >= MAX_DAYS:
         raise _bad_request(f"range is longer than {MAX_DAYS} days")
-    totals = await asyncio.to_thread(queries.totals, cfg, start, end)
     if group == "day":
+        totals = await asyncio.to_thread(queries.totals, cfg, start, end)
         return _json([t.as_dict(cfg.tariff) for t in totals])
-    return _json(group_totals(totals, group, cfg.tariff, start, end, today))
+
+    def work():
+        return queries.totals(cfg, start, end), queries.open_from(cfg, today, queries.data_cutoff(cfg))
+
+    totals, open_from = await asyncio.to_thread(work)
+    return _json(group_totals(totals, group, cfg.tariff, start, end, today, open_from))
 
 
 async def api_blocks(request: web.Request) -> web.Response:
@@ -135,6 +140,8 @@ async def api_status(request: web.Request) -> web.Response:
 async def api_config(request: web.Request) -> web.Response:
     cfg = request.app[CONFIG_KEY]
     tariff = cfg.tariff
+    today = _today(cfg)
+    cutoff = await asyncio.to_thread(queries.data_cutoff, cfg)
     return _json(
         {
             "timezone": tariff.timezone,
@@ -146,7 +153,9 @@ async def api_config(request: web.Request) -> web.Response:
             "block_hours": cfg.block_hours,
             "fetch_minute": cfg.fetch_minute,
             "max_days": MAX_DAYS,
-            "today": _today(cfg).isoformat(),
+            "today": today.isoformat(),
+            # Days from this one on are not over and fetched yet, so not judged as incomplete.
+            "open_from": queries.open_from(cfg, today, cutoff).isoformat(),
         }
     )
 

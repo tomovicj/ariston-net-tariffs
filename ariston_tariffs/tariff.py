@@ -190,20 +190,24 @@ def group_totals(
     start: dt.date,
     end: dt.date,
     today: Optional[dt.date] = None,
+    open_from: Optional[dt.date] = None,
 ) -> list[dict]:
     """Sum day totals per ISO week or calendar month of the range start..end.
 
     Every period that overlaps the range (up to today) is listed, also one without any data;
     its kWh and cost are then None. `start`/`end` are the part of the period inside the range,
     `period_start`/`period_end` the whole calendar period, and `partial` says they differ.
-    `missing_days` counts days in the range before today that have no data at all, and
-    `incomplete_days` days before today with some blocks missing: today is not over yet.
-    `finished_days`, `finished_kwh` and `finished_cost` are the days with data before today
-    and their kWh and cost, for averages per day that a half-finished today does not pull down.
+    `open_from` is the first day that is not over and fetched yet (default: today); days from
+    it on are not judged. `missing_days` counts the days before it with no data at all, and
+    `incomplete_days` those with some blocks missing. `finished_days`, `finished_kwh` and
+    `finished_cost` are the days with data before it and their kWh and cost, for averages
+    per day that a half-finished day does not pull down.
     """
     if group not in ("week", "month"):
         raise ValueError(f"group must be 'week' or 'month', not {group!r}")
     last = end if today is None else min(end, today)
+    if open_from is None:
+        open_from = today if today is not None else end + dt.timedelta(days=1)
     by_day = {t.day: t for t in totals if start <= t.day <= end}
     out = []
     day = start
@@ -211,16 +215,14 @@ def group_totals(
         label, period_start, period_end = _period(day, group)
         lo, hi = max(period_start, start), min(period_end, end)
         days = [by_day[d] for d in _dates(lo, hi) if d in by_day]
-        missing = sum(1 for d in _dates(lo, min(hi, last)) if d not in by_day)
-        if today is not None and lo <= today <= hi and today not in by_day:
-            missing -= 1
-        out.append(_period_dict(label, lo, hi, period_start, period_end, days, missing, cfg, today))
+        missing = sum(1 for d in _dates(lo, hi) if d < open_from and d not in by_day)
+        out.append(_period_dict(label, lo, hi, period_start, period_end, days, missing, cfg, open_from))
         day = period_end + dt.timedelta(days=1)
     return out
 
 
-def _period_dict(label, lo, hi, period_start, period_end, days, missing, cfg, today=None) -> dict:
-    finished = [d for d in days if today is None or d.day < today]
+def _period_dict(label, lo, hi, period_start, period_end, days, missing, cfg, open_from) -> dict:
+    finished = [d for d in days if d.day < open_from]
     finished_costs = tariff_costs(sum(d.cheap for d in finished), sum(d.expensive for d in finished), cfg)
     out = {
         "period": label,

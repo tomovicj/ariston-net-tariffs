@@ -37,6 +37,31 @@ def fetch_state(cfg: Config) -> tuple[Optional[db.FetchRecord], Optional[db.Fetc
         conn.close()
 
 
+def data_cutoff(cfg: Config) -> Optional[dt.datetime]:
+    """When the last successful fetch finished: blocks that ended before it are in, if they exist."""
+    success, _ = fetch_state(cfg)
+    return success.finished_at if success else None
+
+
+def _last_block_end(cfg: Config, day: dt.date) -> dt.datetime:
+    starts = expected_blocks(day, cfg.block_hours, cfg.block_phase, cfg.tariff)
+    return max(starts) + dt.timedelta(hours=cfg.block_hours)
+
+
+def open_from(cfg: Config, today: dt.date, cutoff: Optional[dt.datetime]) -> dt.date:
+    """First day whose blocks are not all over and fetched yet; the days before it can be judged.
+
+    Without any successful fetch on record this is today. The last block of a day can end after
+    midnight (23:00 to 01:00 in winter), so yesterday stays open until a fetch after that.
+    """
+    if cutoff is None:
+        return today
+    day = min(today, cutoff.astimezone(cfg.tariff.zone).date())
+    while _last_block_end(cfg, day - dt.timedelta(days=1)) > cutoff:
+        day -= dt.timedelta(days=1)
+    return day
+
+
 def recent_fetches(cfg: Config, limit: int = 50) -> list[db.FetchRecord]:
     conn = db.connect(cfg.database)
     try:
@@ -45,13 +70,19 @@ def recent_fetches(cfg: Config, limit: int = 50) -> list[db.FetchRecord]:
         conn.close()
 
 
-def day_blocks(cfg: Config, day: dt.date, now: Optional[dt.datetime] = None) -> dict:
+def day_blocks(
+    cfg: Config, day: dt.date, now: Optional[dt.datetime] = None, cutoff: Optional[dt.datetime] = None
+) -> dict:
     """Every expected block that overlaps a local day, with its kWh and tariff split.
 
-    A block without data is `pending` while it has not ended yet (today's later blocks),
-    and `missing` once it has.
+    A block without data is `missing` only if it ended before the last successful fetch
+    (`cutoff`); until then it is `pending`, and `ended` says whether it is over (waiting for
+    the next fetch) or not (still running or later today). Without any successful fetch on
+    record, the cutoff is now.
     """
     now = now or dt.datetime.now(dt.timezone.utc)
+    if cutoff is None:
+        cutoff = data_cutoff(cfg) or now
     tariff = cfg.tariff
     zone = tariff.zone
     hours = cfg.block_hours
@@ -90,8 +121,9 @@ def day_blocks(cfg: Config, day: dt.date, now: Optional[dt.datetime] = None) -> 
             "expensive_kwh": None,
             "cost": None,
             "estimated": False,
-            "missing": not by_kind and block_end <= now,
-            "pending": not by_kind and block_end > now,
+            "missing": not by_kind and block_end <= cutoff,
+            "pending": not by_kind and block_end > cutoff,
+            "ended": block_end <= now,
         }
         if by_kind:
             block_kwh = sum(by_kind.values())

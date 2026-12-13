@@ -80,16 +80,20 @@ function missingDays(items, range, today) {
   return range.from > last ? [] : fmt.dateRange(range.from, last).filter((day) => !seen.has(day));
 }
 
+const openFrom = (config) => config.open_from || config.today;
+
 function summarize(items, range, config) {
   const group = range.group;
   const hasPrice = config.has_price;
   const sum = (key) => items.reduce((acc, it) => acc + (it[key] || 0), 0);
   const today = config.today;
-  // Today is not over yet: it is neither incomplete nor missing, and not in the average.
-  const finished = items.filter((d) => d.day < today && d.total_kwh != null);
+  // Days from open_from on (today, and yesterday until the fetch after its last block) are not
+  // over and fetched yet: they are neither incomplete nor missing, and not in the averages.
+  const open = openFrom(config);
+  const finished = items.filter((d) => d.day < open && d.total_kwh != null);
   const days = group === "day" ? items.length : sum("days_with_data");
   const incomplete = group === "day" ? finished.filter((d) => !d.complete).length : sum("incomplete_days");
-  const missing = group === "day" ? missingDays(items, range, today).filter((d) => d !== today).length : sum("missing_days");
+  const missing = group === "day" ? missingDays(items, range, today).filter((d) => d < open).length : sum("missing_days");
   const finishedDays = group === "day" ? finished.length : sum("finished_days");
   const finishedKwh = group === "day" ? finished.reduce((acc, d) => acc + d.total_kwh, 0) : sum("finished_kwh");
   const finishedCost = group === "day" ? finished.reduce((acc, d) => acc + (d.cost || 0), 0) : sum("finished_cost");
@@ -137,9 +141,13 @@ function chartRows(items, range) {
 // Today is still running, so it is "today" rather than "incomplete". The estimated badge is left out
 // here: nearly every day has some, the total is in the cards and each block shows it on the day page.
 // Weeks and months: "partial" when the range cuts the period, plus days without data and incomplete days.
-function badges(item, group, today) {
+function badges(item, group, config) {
+  const today = config.today;
   if (group === "day") {
     if (item.day === today) return [h("span", { class: "badge info", title: t("ov.badge.todayTitle") }, t("ov.badge.today"))];
+    if (item.day >= openFrom(config)) {
+      return item.missing || !item.complete ? [h("span", { class: "badge neutral", title: t("ov.badge.waitingTitle") }, t("ov.badge.waiting"))] : [];
+    }
     if (item.missing) return [];
     if (!item.complete) {
       return [h("span", { class: "badge warn", title: t("ov.badge.incompleteTitle", { seen: item.blocks_seen, expected: item.blocks_expected }) }, t("ov.badge.incomplete"))];
@@ -190,7 +198,7 @@ function table(items, range, config, summary, navigate) {
     // In day grouping the whole row opens the day (the link stays for keyboard users).
     const open = isDay ? (e) => { if (!e.target.closest("a")) navigate(`#/day/${item.day}`); } : null;
     return h("tr", { class: [isDay ? "clickable" : "", item.missing ? "row-missing" : ""].join(" ").trim() || null, onclick: open },
-      h("td", { class: "period" }, first, " ", h("span", { class: "badges" }, badges(item, range.group, config.today))),
+      h("td", { class: "period" }, first, " ", h("span", { class: "badges" }, badges(item, range.group, config))),
       h("td", { class: "num" }, fmt.num(item.cheap_kwh)),
       h("td", { class: "num" }, fmt.num(item.expensive_kwh)),
       h("td", { class: "num strong" }, fmt.num(item.total_kwh)),

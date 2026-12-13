@@ -178,6 +178,18 @@ class GroupTotalsTests(unittest.TestCase):
         week = self.group(days, "week", cfg, today=today)[0]
         self.assertEqual((week["days_with_data"], week["missing_days"]), (2, 1))
 
+    def test_days_not_fetched_yet_are_not_judged(self):
+        cfg = TariffConfig()
+        today = dt.date(2026, 12, 4)
+        # Just after midnight: Wednesday lacks its last block, Thursday (today) has nothing yet.
+        days = [d for d in self.totals(cfg) if d.day < dt.date(2026, 12, 3)]
+        wed = [d for d in self.totals(cfg) if d.day == dt.date(2026, 12, 3)][0]
+        wed.blocks_seen -= 1
+        week = self.group(days + [wed], "week", cfg, today=today)[0]
+        self.assertEqual((week["incomplete_days"], week["missing_days"], week["finished_days"]), (1, 0, 4))
+        week = group_totals(days + [wed], "week", cfg, self.MON, self.SUN, today, dt.date(2026, 12, 3))[0]
+        self.assertEqual((week["incomplete_days"], week["missing_days"], week["finished_days"]), (0, 0, 3))
+
     def test_period_without_data_is_listed(self):
         cfg = TariffConfig(price_cheap=5.0, price_expensive=10.0)
         weeks = self.group(self.totals(cfg), "week", cfg, start=dt.date(2026, 11, 23))
