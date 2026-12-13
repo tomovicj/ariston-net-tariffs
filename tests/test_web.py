@@ -147,7 +147,10 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([w["period"] for w in weeks], ["2026-W50"])
         self.assertEqual((weeks[0]["start"], weeks[0]["end"]), ("2026-12-07", "2026-12-13"))
         months = await (await client.get("/api/days", params={**query, "group": "month"})).json()
-        self.assertEqual((months[0]["period"], months[0]["end"]), ("2026-12", "2026-12-31"))
+        self.assertEqual((months[0]["period"], months[0]["end"]), ("2026-12", "2026-12-13"))
+        self.assertEqual(months[0]["period_end"], "2026-12-31")
+        self.assertTrue(months[0]["partial"])
+        self.assertFalse(weeks[0]["partial"])
         explicit = await (await client.get("/api/days", params={**query, "group": "day"})).json()
         self.assertEqual(explicit, days)
 
@@ -170,9 +173,12 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(blocks), 13)  # winter: 23:00 to 01:00 local up to 23:00 to 01:00
         self.assertEqual(blocks[0]["start_local"], "2026-12-08T23:00:00+01:00")
         self.assertEqual(blocks[0]["end_local"], "2026-12-09T01:00:00+01:00")
-        self.assertEqual(blocks[0]["by_kind_kwh"], {"20": 1.0, "21": 1.0})
-        self.assertEqual(blocks[0]["total_kwh"], 2.0)
-        self.assertEqual((blocks[0]["cheap_kwh"], blocks[0]["expensive_kwh"]), (1.0, 0.0))  # only 00-01 is today
+        # 23:00 to 01:00 crosses midnight: only 00:00 to 01:00, half the block, belongs to this day
+        self.assertEqual(blocks[0]["in_day_share"], 0.5)
+        self.assertEqual(blocks[0]["block_kwh"], 2.0)
+        self.assertEqual(blocks[0]["total_kwh"], 1.0)
+        self.assertEqual(blocks[0]["by_kind_kwh"], {"20": 0.5, "21": 0.5})
+        self.assertEqual((blocks[0]["cheap_kwh"], blocks[0]["expensive_kwh"]), (1.0, 0.0))
         self.assertFalse(blocks[0]["estimated"])
         mixed = next(b for b in blocks if b["start_local"].startswith("2026-12-09T21:00"))
         self.assertTrue(mixed["estimated"])  # 21:00 to 23:00 crosses 22:00
@@ -183,6 +189,8 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(1 for b in blocks if b["missing"]), 1)
         self.assertEqual(body["totals"]["blocks_seen"], 12)
         self.assertEqual(body["totals"]["blocks_expected"], 13)
+        # the rows add up to the day's total, so no kWh is counted on two days
+        self.assertAlmostEqual(sum(b["total_kwh"] or 0 for b in blocks), body["totals"]["total_kwh"], places=2)
         self.assertIsNone(blocks[0]["cost"])  # no prices set
         self.assertIsNone(missing["cost"])
 

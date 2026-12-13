@@ -73,15 +73,25 @@ function controls(range, config, navigate) {
     error);
 }
 
-function summarize(items, group, hasPrice) {
+// Days of the range, up to today, that have no data at all (day grouping; the API lists only days with data).
+function missingDays(items, range, today) {
+  const seen = new Set(items.map((d) => d.day));
+  const last = range.to < today ? range.to : today;
+  return range.from > last ? [] : fmt.dateRange(range.from, last).filter((day) => !seen.has(day));
+}
+
+function summarize(items, range, config) {
+  const group = range.group;
+  const hasPrice = config.has_price;
   const sum = (key) => items.reduce((acc, it) => acc + (it[key] || 0), 0);
   const days = group === "day" ? items.length : sum("days_with_data");
   const incomplete = group === "day" ? items.filter((d) => !d.complete).length : sum("incomplete_days");
+  const missing = group === "day" ? missingDays(items, range, config.today).length : sum("missing_days");
   const total = sum("total_kwh");
   return {
     cheap: sum("cheap_kwh"), expensive: sum("expensive_kwh"), total, estimated: sum("estimated_kwh"),
     cost: hasPrice ? sum("cost") : null, costCheap: hasPrice ? sum("cost_cheap") : null,
-    costExpensive: hasPrice ? sum("cost_expensive") : null, days, incomplete, average: days ? total / days : null,
+    costExpensive: hasPrice ? sum("cost_expensive") : null, days, incomplete, missing, average: days ? total / days : null,
     share: total ? sum("cheap_kwh") / total : null,
   };
 }
@@ -90,7 +100,8 @@ function kpiCards(s, config) {
   const perDay = s.days && s.cost != null ? t("ov.kpi.costPerDay", { cost: fmt.money(s.cost / s.days) }) : null;
   const cards = [
     kpi(t("ov.kpi.total"), fmt.kwh(s.total), [t("ov.kpi.daysWithData", { n: s.days }),
-      s.incomplete ? t("ov.kpi.incompleteOf", { n: s.incomplete }) : null]),
+      s.incomplete ? t("ov.kpi.incompleteOf", { n: s.incomplete }) : null,
+      s.missing ? t("ov.kpi.missingOf", { n: s.missing }) : null]),
     ...tariffCards(s, config, perDay),
   ];
   cards.push(
@@ -117,15 +128,40 @@ function chartRows(items, range) {
 
 // Today is still running, so it is "today" rather than "incomplete". The estimated badge is left out
 // here: nearly every day has some, the total is in the cards and each block shows it on the day page.
+// Weeks and months: "partial" when the range cuts the period, plus days without data and incomplete days.
 function badges(item, group, today) {
-  if (group === "day" && item.day === today) return [h("span", { class: "badge info", title: t("ov.badge.todayTitle") }, t("ov.badge.today"))];
-  if (group === "day" && !item.complete) {
-    return [h("span", { class: "badge warn", title: t("ov.badge.incompleteTitle", { seen: item.blocks_seen, expected: item.blocks_expected }) }, t("ov.badge.incomplete"))];
+  if (group === "day") {
+    if (item.missing) return [];
+    if (item.day === today) return [h("span", { class: "badge info", title: t("ov.badge.todayTitle") }, t("ov.badge.today"))];
+    if (!item.complete) {
+      return [h("span", { class: "badge warn", title: t("ov.badge.incompleteTitle", { seen: item.blocks_seen, expected: item.blocks_expected }) }, t("ov.badge.incomplete"))];
+    }
+    return [];
   }
-  if (group !== "day" && item.incomplete_days > 0) {
-    return [h("span", { class: "badge warn" }, t("ov.badge.incompleteDays", { n: item.incomplete_days }))];
+  const badge = (cls, title, text) => h("span", { class: `badge ${cls}`, title }, text);
+  const out = [];
+  if (item.partial) {
+    out.push(badge("info", t("ov.badge.partialTitle", { from: fmt.shortDate(item.start), to: fmt.shortDate(item.end) }),
+      t("ov.badge.partial")));
   }
-  return [];
+  if (item.missing_days > 0) {
+    const n = item.missing_days;
+    out.push(badge("danger", t("ov.badge.missingDaysTitle", { n }), t("ov.badge.missingDays", { n })));
+  }
+  if (item.incomplete_days > 0) {
+    const n = item.incomplete_days;
+    out.push(badge("warn", t("ov.badge.incompleteDays", { n }), t("ov.badge.incompleteDays", { n })));
+  }
+  return out;
+}
+
+// Day grouping: rows for days without data too, so a gap shows in the table as well as the chart.
+function withMissingDays(items, range, today) {
+  const missing = missingDays(items, range, today).map((day) => ({
+    day, missing: true, cheap_kwh: null, expensive_kwh: null, total_kwh: null, cheap_share: null,
+    cost: null, cost_cheap: null, cost_expensive: null,
+  }));
+  return [...items, ...missing].sort((a, b) => (a.day < b.day ? -1 : 1));
 }
 
 function table(items, range, config, summary, navigate) {
@@ -136,15 +172,16 @@ function table(items, range, config, summary, navigate) {
     h("td", { class: "num opt" }, fmt.money(expensive)),
     h("td", { class: "num strong" }, fmt.money(total)),
   ] : []);
-  const biggest = Math.max(...items.map((i) => i.total_kwh), 0) || 1;
-  const rows = [...items].reverse().map((item) => {
+  const biggest = Math.max(...items.map((i) => i.total_kwh || 0), 0) || 1;
+  const listed = range.group === "day" ? withMissingDays(items, range, config.today) : items;
+  const rows = [...listed].reverse().map((item) => {
     const label = [h("span", { class: "long" }, fmt.periodLabel(item, range.group)),
       h("span", { class: "short" }, fmt.periodShort(item, range.group))];
     const isDay = range.group === "day";
     const first = isDay ? h("a", { href: `#/day/${item.day}` }, label) : label;
     // In day grouping the whole row opens the day (the link stays for keyboard users).
     const open = isDay ? (e) => { if (!e.target.closest("a")) navigate(`#/day/${item.day}`); } : null;
-    return h("tr", { class: isDay ? "clickable" : null, onclick: open },
+    return h("tr", { class: [isDay ? "clickable" : "", item.missing ? "row-missing" : ""].join(" ").trim() || null, onclick: open },
       h("td", { class: "period" }, first, " ", h("span", { class: "badges" }, badges(item, range.group, config.today))),
       h("td", { class: "num" }, fmt.num(item.cheap_kwh)),
       h("td", { class: "num" }, fmt.num(item.expensive_kwh)),
@@ -152,8 +189,8 @@ function table(items, range, config, summary, navigate) {
       h("td", { class: "num opt" }, fmt.percent(item.cheap_share)),
       costCells(item.cost_cheap, item.cost_expensive, item.cost),
       h("td", { class: "bar-cell opt" }, h("div", { class: "minibar" },
-        h("span", { class: "c", style: `width:${(100 * item.cheap_kwh) / biggest}%` }),
-        h("span", { class: "e", style: `width:${(100 * item.expensive_kwh) / biggest}%` }))));
+        h("span", { class: "c", style: `width:${(100 * (item.cheap_kwh || 0)) / biggest}%` }),
+        h("span", { class: "e", style: `width:${(100 * (item.expensive_kwh || 0)) / biggest}%` }))));
   });
   const foot = h("tr", {},
     h("th", {}, t("common.sum")),
@@ -196,9 +233,10 @@ export async function render(root, ctx) {
     return;
   }
   if (ctx.cancelled()) return;
-  if (!items.length) { body.replaceChildren(messageBox("info", t("ov.empty"))); return; }
+  // Weeks and months without data are listed too (with null kWh), so look for any data at all.
+  if (!items.some((it) => it.total_kwh != null)) { body.replaceChildren(messageBox("info", t("ov.empty"))); return; }
 
-  const summary = summarize(items, range.group, config.has_price);
+  const summary = summarize(items, range, config);
   const rows = chartRows(items, range);
   const canvas = h("canvas", { "aria-label": t("ov.chart.title"), role: "img" });
   const clickable = range.group === "day";

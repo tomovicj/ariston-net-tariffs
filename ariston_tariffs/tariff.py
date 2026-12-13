@@ -179,40 +179,74 @@ def _period(day: dt.date, group: str) -> tuple[str, dt.date, dt.date]:
     return f"{day.year}-{day.month:02d}", start, end
 
 
-def group_totals(totals: Iterable[DayTotal], group: str, cfg: TariffConfig) -> list[dict]:
-    """Sum day totals per ISO week or calendar month (only days that have data)."""
+def _dates(first: dt.date, last: dt.date) -> list[dt.date]:
+    return [first + dt.timedelta(days=i) for i in range((last - first).days + 1)]
+
+
+def group_totals(
+    totals: Iterable[DayTotal],
+    group: str,
+    cfg: TariffConfig,
+    start: dt.date,
+    end: dt.date,
+    today: Optional[dt.date] = None,
+) -> list[dict]:
+    """Sum day totals per ISO week or calendar month of the range start..end.
+
+    Every period that overlaps the range (up to today) is listed, also one without any data;
+    its kWh and cost are then None. `start`/`end` are the part of the period inside the range,
+    `period_start`/`period_end` the whole calendar period, and `partial` says they differ.
+    `missing_days` counts days in the range, up to today, that have no data at all.
+    """
     if group not in ("week", "month"):
         raise ValueError(f"group must be 'week' or 'month', not {group!r}")
-    periods: dict[str, tuple[dt.date, dt.date, list[DayTotal]]] = {}
-    for total in totals:
-        label, start, end = _period(total.day, group)
-        periods.setdefault(label, (start, end, []))[2].append(total)
+    last = end if today is None else min(end, today)
+    by_day = {t.day: t for t in totals if start <= t.day <= end}
     out = []
-    for label, (start, end, days) in sorted(periods.items(), key=lambda item: item[1][0]):
-        cheap = sum(d.cheap for d in days)
-        expensive = sum(d.expensive for d in days)
-        total = cheap + expensive
-        by_kind: dict[int, float] = {}
-        for d in days:
-            for kind, value in d.by_kind.items():
-                by_kind[kind] = by_kind.get(kind, 0.0) + value
-        costs = tariff_costs(cheap, expensive, cfg)
-        out.append(
-            {
-                "period": label,
-                "start": start.isoformat(),
-                "end": end.isoformat(),
-                "cheap_kwh": round(cheap, 3),
-                "expensive_kwh": round(expensive, 3),
-                "total_kwh": round(total, 3),
-                "cheap_share": round(cheap / total, 3) if total else None,
-                "estimated_kwh": round(sum(d.estimated for d in days), 3),
-                "by_kind_kwh": {str(k): round(v, 3) for k, v in sorted(by_kind.items())},
-                "days_with_data": len(days),
-                "incomplete_days": sum(1 for d in days if not d.complete),
-                "cost": round(sum(costs), 2) if costs is not None else None,
-                "cost_cheap": round(costs[0], 2) if costs is not None else None,
-                "cost_expensive": round(costs[1], 2) if costs is not None else None,
-            }
-        )
+    day = start
+    while day <= last:
+        label, period_start, period_end = _period(day, group)
+        lo, hi = max(period_start, start), min(period_end, end)
+        days = [by_day[d] for d in _dates(lo, hi) if d in by_day]
+        missing = sum(1 for d in _dates(lo, min(hi, last)) if d not in by_day)
+        out.append(_period_dict(label, lo, hi, period_start, period_end, days, missing, cfg))
+        day = period_end + dt.timedelta(days=1)
     return out
+
+
+def _period_dict(label, lo, hi, period_start, period_end, days, missing, cfg) -> dict:
+    out = {
+        "period": label,
+        "start": lo.isoformat(),
+        "end": hi.isoformat(),
+        "period_start": period_start.isoformat(),
+        "period_end": period_end.isoformat(),
+        "partial": (lo, hi) != (period_start, period_end),
+        "days_with_data": len(days),
+        "missing_days": missing,
+        "incomplete_days": sum(1 for d in days if not d.complete),
+    }
+    if not days:
+        return out | dict.fromkeys(
+            ("cheap_kwh", "expensive_kwh", "total_kwh", "cheap_share", "estimated_kwh",
+             "cost", "cost_cheap", "cost_expensive")
+        ) | {"by_kind_kwh": {}}
+    cheap = sum(d.cheap for d in days)
+    expensive = sum(d.expensive for d in days)
+    total = cheap + expensive
+    by_kind: dict[int, float] = {}
+    for d in days:
+        for kind, value in d.by_kind.items():
+            by_kind[kind] = by_kind.get(kind, 0.0) + value
+    costs = tariff_costs(cheap, expensive, cfg)
+    return out | {
+        "cheap_kwh": round(cheap, 3),
+        "expensive_kwh": round(expensive, 3),
+        "total_kwh": round(total, 3),
+        "cheap_share": round(cheap / total, 3) if total else None,
+        "estimated_kwh": round(sum(d.estimated for d in days), 3),
+        "by_kind_kwh": {str(k): round(v, 3) for k, v in sorted(by_kind.items())},
+        "cost": round(sum(costs), 2) if costs is not None else None,
+        "cost_cheap": round(costs[0], 2) if costs is not None else None,
+        "cost_expensive": round(costs[1], 2) if costs is not None else None,
+    }

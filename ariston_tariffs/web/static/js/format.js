@@ -48,7 +48,10 @@ export const monthName = (iso) => dateFmt({ month: "long", year: "numeric" }).fo
 // Chart/table label for a period returned by the API (group = day | week | month).
 export function periodLabel(item, group) {
   if (group === "day") return weekdayDate(item.day);
-  if (group === "month") return monthName(item.start);
+  if (group === "month") {
+    // A month cut by the range says which days it covers.
+    return item.partial ? `${monthName(item.start)} (${shortDate(item.start)} – ${shortDate(item.end)})` : monthName(item.start);
+  }
   const [year, week] = item.period.split("-W");
   return `${year} ${t("common.weekShort")}${week} (${shortDate(item.start)} – ${shortDate(item.end)})`;
 }

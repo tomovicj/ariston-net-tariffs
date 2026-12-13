@@ -66,13 +66,21 @@ def day_blocks(cfg: Config, day: dt.date) -> dict:
     for block_start in sorted(expected_blocks(day, hours, cfg.block_phase, tariff)):
         by_kind = values.get(block_start, {})
         block_end = block_start + dt.timedelta(hours=hours)
+        # Share of the block's time that falls on this day, split by tariff. A block that crosses
+        # midnight (23:00 to 01:00 in winter) counts only its part on this day, like the day totals.
+        shares = split_block(block_start, hours, 1.0, tariff)
+        cheap_share = sum(v for d, cheap, v in shares if d == day and cheap)
+        expensive_share = sum(v for d, cheap, v in shares if d == day and not cheap)
+        in_day = cheap_share + expensive_share
         item = {
             "start_utc": block_start.isoformat(),
             "start_local": block_start.astimezone(zone).isoformat(),
             "end_local": block_end.astimezone(zone).isoformat(),
             "hours": hours,
-            "by_kind_kwh": {str(k): round(v, 3) for k, v in sorted(by_kind.items())},
+            "in_day_share": round(in_day, 3),
+            "by_kind_kwh": {str(k): round(v * in_day, 3) for k, v in sorted(by_kind.items())},
             "total_kwh": None,
+            "block_kwh": None,
             "cheap_kwh": None,
             "expensive_kwh": None,
             "cost": None,
@@ -80,16 +88,15 @@ def day_blocks(cfg: Config, day: dt.date) -> dict:
             "missing": not by_kind,
         }
         if by_kind:
-            total = sum(by_kind.values())
-            parts = split_block(block_start, hours, total, tariff)
-            cheap_kwh = sum(v for d, cheap, v in parts if d == day and cheap)
-            expensive_kwh = sum(v for d, cheap, v in parts if d == day and not cheap)
+            block_kwh = sum(by_kind.values())
+            cheap_kwh, expensive_kwh = block_kwh * cheap_share, block_kwh * expensive_share
             costs = tariff_costs(cheap_kwh, expensive_kwh, tariff)
-            item["total_kwh"] = round(total, 3)
+            item["total_kwh"] = round(cheap_kwh + expensive_kwh, 3)
+            item["block_kwh"] = round(block_kwh, 3)
             item["cheap_kwh"] = round(cheap_kwh, 3)
             item["expensive_kwh"] = round(expensive_kwh, 3)
             item["cost"] = round(sum(costs), 2) if costs is not None else None
-            item["estimated"] = len({cheap for _, cheap, _ in parts}) > 1
+            item["estimated"] = len({cheap for _, cheap, _ in shares}) > 1
         blocks.append(item)
 
     day_total = next((t for t in daily_totals(loaded, tariff, kinds=kinds, phase=cfg.block_phase) if t.day == day), None)

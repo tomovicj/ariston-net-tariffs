@@ -111,36 +111,68 @@ class TariffTests(unittest.TestCase):
 
 
 class GroupTotalsTests(unittest.TestCase):
-    def totals(self, cfg):
+    MON, SUN = dt.date(2026, 11, 30), dt.date(2026, 12, 6)
+
+    def totals(self, cfg, skip=()):
         # 1 kWh per block for Mon 2026-11-30 to Sun 2026-12-06 (a week crossing a month)
         start = utc(2026, 11, 29, 22)  # 23:00 local on Nov 29
         blocks = [(20, start + dt.timedelta(hours=2 * i), 2, 1.0) for i in range(7 * 12 + 1)]
         found = daily_totals(blocks, cfg, kinds=[20])
-        return [d for d in found if dt.date(2026, 11, 30) <= d.day <= dt.date(2026, 12, 6)]
+        return [d for d in found if self.MON <= d.day <= self.SUN and d.day not in skip]
+
+    def group(self, days, group, cfg, start=None, end=None, today=None):
+        return group_totals(days, group, cfg, start or self.MON, end or self.SUN, today)
 
     def test_week_crossing_month(self):
         cfg = TariffConfig()
         days = self.totals(cfg)
-        weeks = group_totals(days, "week", cfg)
+        weeks = self.group(days, "week", cfg)
         self.assertEqual(len(weeks), 1)
         week = weeks[0]
         self.assertEqual((week["period"], week["start"], week["end"]), ("2026-W49", "2026-11-30", "2026-12-06"))
-        self.assertEqual(week["days_with_data"], 7)
+        self.assertFalse(week["partial"])
+        self.assertEqual((week["days_with_data"], week["missing_days"]), (7, 0))
         self.assertAlmostEqual(week["total_kwh"], sum(d.total for d in days), places=3)
         self.assertAlmostEqual(week["cheap_kwh"] + week["expensive_kwh"], week["total_kwh"], places=3)
         self.assertIsNone(week["cost"])
         self.assertIsNone(week["cost_cheap"])
         self.assertIsNone(week["cost_expensive"])
-        months = group_totals(days, "month", cfg)
+        months = self.group(days, "month", cfg)
+        # Only the part of each month inside the range; the whole month is in period_start/period_end.
         self.assertEqual([(m["period"], m["start"], m["end"]) for m in months],
-                         [("2026-11", "2026-11-01", "2026-11-30"), ("2026-12", "2026-12-01", "2026-12-31")])
+                         [("2026-11", "2026-11-30", "2026-11-30"), ("2026-12", "2026-12-01", "2026-12-06")])
+        self.assertEqual((months[1]["period_start"], months[1]["period_end"]), ("2026-12-01", "2026-12-31"))
+        self.assertTrue(all(m["partial"] for m in months))
         self.assertEqual(months[0]["days_with_data"], 1)
         self.assertAlmostEqual(sum(m["total_kwh"] for m in months), week["total_kwh"], places=3)
+
+    def test_missing_days_in_the_middle(self):
+        cfg = TariffConfig()
+        gap = {dt.date(2026, 12, 2), dt.date(2026, 12, 3)}  # Wed and Thu without any data
+        week = self.group(self.totals(cfg, skip=gap), "week", cfg)[0]
+        self.assertEqual((week["days_with_data"], week["missing_days"]), (5, 2))
+        self.assertFalse(week["partial"])
+
+    def test_days_after_today_are_not_missing(self):
+        cfg = TariffConfig()
+        days = [d for d in self.totals(cfg) if d.day <= dt.date(2026, 12, 3)]
+        week = self.group(days, "week", cfg, today=dt.date(2026, 12, 3))[0]
+        self.assertEqual((week["days_with_data"], week["missing_days"]), (4, 0))
+
+    def test_period_without_data_is_listed(self):
+        cfg = TariffConfig(price_cheap=5.0, price_expensive=10.0)
+        weeks = self.group(self.totals(cfg), "week", cfg, start=dt.date(2026, 11, 23))
+        self.assertEqual([w["period"] for w in weeks], ["2026-W48", "2026-W49"])
+        empty = weeks[0]
+        self.assertEqual((empty["days_with_data"], empty["missing_days"]), (0, 7))
+        self.assertIsNone(empty["total_kwh"])
+        self.assertIsNone(empty["cost"])
+        self.assertEqual(empty["by_kind_kwh"], {})
 
     def test_cost_and_shares(self):
         cfg = TariffConfig(price_cheap=5.0, price_expensive=10.0)
         days = self.totals(cfg)
-        week = group_totals(days, "week", cfg)[0]
+        week = self.group(days, "week", cfg)[0]
         expected = sum(d.cost(cfg) for d in days)
         self.assertAlmostEqual(week["cost"], expected, places=1)
         self.assertAlmostEqual(week["cost_cheap"], week["cheap_kwh"] * 5.0, places=1)
@@ -151,9 +183,9 @@ class GroupTotalsTests(unittest.TestCase):
         self.assertGreaterEqual(week["incomplete_days"], 0)
 
     def test_bad_group_and_empty(self):
-        self.assertEqual(group_totals([], "week", TariffConfig()), [])
+        self.assertEqual(group_totals([], "week", TariffConfig(), self.SUN, self.MON), [])  # end before start
         with self.assertRaises(ValueError):
-            group_totals([], "day", TariffConfig())
+            group_totals([], "day", TariffConfig(), self.MON, self.SUN)
 
 
 class RecentFetchesTests(unittest.TestCase):

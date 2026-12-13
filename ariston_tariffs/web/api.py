@@ -102,7 +102,7 @@ async def api_days(request: web.Request) -> web.Response:
     totals = await asyncio.to_thread(queries.totals, cfg, start, end)
     if group == "day":
         return _json([t.as_dict(cfg.tariff) for t in totals])
-    return _json(group_totals(totals, group, cfg.tariff))
+    return _json(group_totals(totals, group, cfg.tariff, start, end, today))
 
 
 async def api_blocks(request: web.Request) -> web.Response:

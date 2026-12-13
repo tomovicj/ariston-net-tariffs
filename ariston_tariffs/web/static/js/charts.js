@@ -17,6 +17,9 @@ export const colors = () => ({
   grid: css("--border"),
 });
 
+// The same colour, see-through (CSS colours here are #rrggbb).
+const fade = (hex) => (/^#[0-9a-f]{6}$/i.test(hex) ? `${hex}59` : hex);
+
 function baseOptions(c) {
   if (window.Chart) window.Chart.defaults.font.size = isNarrow() ? 11 : 12;
   return {
@@ -163,21 +166,23 @@ export function blockColors() {
 }
 
 /**
- * One bar per 2h block. `bars`: [{label, axis, short, value, kind: cheap|expensive|mixed|missing, tooltip: [lines]}].
- * Missing blocks get a small placeholder bar of `placeholder` kWh.
+ * One bar per 2h block. `bars`: [{label, axis, short, value, rest, kind: cheap|expensive|mixed|missing, tooltip: [lines]}].
+ * `value` is the kWh on this day (a small placeholder for missing blocks); `rest`, the part of a block
+ * that falls on the neighbouring day, is stacked on top in a faded colour.
  */
 export function blocksChart(canvas, bars) {
   const c = colors();
   const palette = blockColors();
   const options = baseOptions(c);
-  options.interaction = { mode: "nearest", intersect: true };
+  options.interaction = { mode: "index", intersect: true };
   options.plugins.legend = { display: false };
   options.plugins.tooltip = {
+    filter: (item) => item.datasetIndex === 0, // one tooltip per block, also when the faded part is hovered
     callbacks: { title: (items) => bars[items[0].dataIndex].label, label: (item) => bars[item.dataIndex].tooltip },
   };
   options.scales = {
-    x: axis(c, { grid: xGrid(c), ticks: { color: c.text, maxRotation: 0, autoSkip: false } }),
-    y: axis(c, { beginAtZero: true, suggestedMax: 1, title: axisTitle(c, t("common.kwh")) }),
+    x: axis(c, { stacked: true, grid: xGrid(c), ticks: { color: c.text, maxRotation: 0, autoSkip: false } }),
+    y: axis(c, { stacked: true, beginAtZero: true, suggestedMax: 1, title: axisTitle(c, t("common.kwh")) }),
   };
   return new window.Chart(canvas, {
     type: "bar",
@@ -188,6 +193,9 @@ export function blocksChart(canvas, bars) {
         backgroundColor: bars.map((b) => palette[b.kind]),
         borderColor: bars.map((b) => (b.kind === "mixed" ? c.text : "transparent")),
         borderWidth: bars.map((b) => (b.kind === "mixed" ? 1 : 0)),
+      }, {
+        data: bars.map((b) => b.rest),
+        backgroundColor: bars.map((b) => fade(b.kind === "expensive" ? c.expensive : c.cheap)),
       }],
     },
     options,

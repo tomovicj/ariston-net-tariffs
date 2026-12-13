@@ -18,7 +18,7 @@ const els = {
   lang: document.getElementById("lang"),
 };
 
-const state = { config: null, status: null, lastSuccess: undefined, cleanup: null, token: 0 };
+const state = { config: null, status: null, lastSuccess: undefined, cleanup: null, token: 0, hash: null };
 
 // ---- routing ----
 function parseHash() {
@@ -35,12 +35,16 @@ const navigate = (hash) => { location.hash = hash; };
 async function renderRoute() {
   const route = parseHash();
   const token = ++state.token;
+  // Re-renders of the same address (status poll, language, theme, phone rotation) keep the scroll position.
+  const sameRoute = state.hash === location.hash;
+  const scrollY = sameRoute ? window.scrollY : 0;
+  state.hash = location.hash;
   state.cleanup?.();
   state.cleanup = null;
   clear(els.view);
   renderChrome(route.name);
   if (!state.config) return;
-  window.scrollTo(0, 0);
+  if (!sameRoute) window.scrollTo(0, 0);
 
   const ctx = {
     config: state.config, params: route.params, day: route.day, navigate,
@@ -50,8 +54,10 @@ async function renderRoute() {
   const view = { overview, day, status: statusView }[route.name];
   try {
     const cleanup = await view.render(els.view, ctx);
-    if (token === state.token) state.cleanup = cleanup || null;
-    else cleanup?.();
+    if (token === state.token) {
+      state.cleanup = cleanup || null;
+      if (sameRoute) window.scrollTo(0, scrollY);
+    } else cleanup?.();
   } catch (err) {
     console.error(err);
     if (token === state.token) els.view.append(messageBox("error", t("error.load", { message: err.message })));

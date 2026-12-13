@@ -14,6 +14,7 @@ function blockKind(b) {
 const blockRange = (b) => `${fmt.clock(b.start_local)} – ${fmt.clock(b.end_local)}`;
 const blockShort = (b) => `${fmt.clock(b.start_local).slice(0, 2)}–${fmt.clock(b.end_local).slice(0, 2)}`;
 const isPartial = (b, config) => !b.missing && Object.keys(b.by_kind_kwh).length < config.kinds.length;
+const crossesMidnight = (b) => b.in_day_share < 1;
 
 function nav(day, config) {
   const prev = fmt.addDays(day, -1);
@@ -48,22 +49,31 @@ function legend() {
     if (kind === "mixed") s.classList.add("mixed"); else s.style.background = p[kind];
     return h("span", { class: "legend-item" }, s, t(key));
   };
+  const faded = h("span", { class: "legend-item" }, h("span", { class: "swatch faded" }), t("day.legend.otherDay"));
   return h("div", { class: "legend" },
     swatch("cheap", "day.legend.cheap"), swatch("expensive", "day.legend.expensive"),
-    swatch("mixed", "day.legend.mixed"), swatch("missing", "day.legend.missing"));
+    swatch("mixed", "day.legend.mixed"), swatch("missing", "day.legend.missing"), faded);
 }
 
+// Each bar is the block's kWh on this day; the part of a midnight block on the other day is
+// stacked on top as `rest` and drawn faded, so the whole block is still visible.
 function chartBars(blocks, config) {
-  const peak = Math.max(...blocks.map((b) => b.total_kwh || 0), 0);
+  const peak = Math.max(...blocks.map((b) => b.block_kwh || 0), 0);
   return blocks.map((b) => {
     const tooltip = b.missing ? [t("common.noData")] : [
-      `${t("common.total")}: ${fmt.kwh(b.total_kwh)}`,
+      t("day.tip.thisDay", { kwh: fmt.kwh(b.total_kwh) }),
+      ...(crossesMidnight(b) ? [t("day.tip.wholeBlock", { kwh: fmt.kwh(b.block_kwh), pct: fmt.percent(b.in_day_share) })] : []),
       ...config.kinds.filter((k) => k in b.by_kind_kwh).map((k) => `${kindLabel(k)}: ${fmt.kwh(b.by_kind_kwh[k])}`),
       t("day.tip.partOfBlock", { cheap: fmt.kwh(b.cheap_kwh), expensive: fmt.kwh(b.expensive_kwh) }),
       ...(b.cost != null ? [`${t("common.cost")}: ${fmt.money(b.cost)}`] : []),
       ...(b.estimated ? [t("day.badge.estimated")] : []),
     ];
-    return { label: blockRange(b), axis: blockShort(b), short: fmt.clock(b.start_local).slice(0, 2), value: b.missing ? Math.max(peak * 0.06, 0.05) : b.total_kwh, kind: blockKind(b), tooltip };
+    return {
+      label: blockRange(b), axis: blockShort(b), short: fmt.clock(b.start_local).slice(0, 2),
+      value: b.missing ? Math.max(peak * 0.06, 0.05) : b.total_kwh,
+      rest: b.missing ? 0 : Math.max(0, b.block_kwh - b.total_kwh),
+      kind: blockKind(b), tooltip,
+    };
   });
 }
 
@@ -72,6 +82,10 @@ function noteBadges(b, config) {
   if (b.missing) out.push(h("span", { class: "badge danger" }, t("day.badge.missing")));
   if (b.estimated) out.push(h("span", { class: "badge info", title: t("ov.badge.estimatedTitle", { kwh: fmt.num(b.total_kwh) }) }, t("day.badge.estimated")));
   if (isPartial(b, config)) out.push(h("span", { class: "badge warn" }, t("day.badge.partial")));
+  if (crossesMidnight(b)) {
+    const pct = fmt.percent(b.in_day_share);
+    out.push(h("span", { class: "badge neutral", title: t("day.badge.shareTitle", { pct }) }, t("day.badge.share", { pct })));
+  }
   return out;
 }
 
