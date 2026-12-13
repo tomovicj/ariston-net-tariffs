@@ -196,7 +196,10 @@ def group_totals(
     Every period that overlaps the range (up to today) is listed, also one without any data;
     its kWh and cost are then None. `start`/`end` are the part of the period inside the range,
     `period_start`/`period_end` the whole calendar period, and `partial` says they differ.
-    `missing_days` counts days in the range, up to today, that have no data at all.
+    `missing_days` counts days in the range before today that have no data at all, and
+    `incomplete_days` days before today with some blocks missing: today is not over yet.
+    `finished_days`, `finished_kwh` and `finished_cost` are the days with data before today
+    and their kWh and cost, for averages per day that a half-finished today does not pull down.
     """
     if group not in ("week", "month"):
         raise ValueError(f"group must be 'week' or 'month', not {group!r}")
@@ -209,12 +212,16 @@ def group_totals(
         lo, hi = max(period_start, start), min(period_end, end)
         days = [by_day[d] for d in _dates(lo, hi) if d in by_day]
         missing = sum(1 for d in _dates(lo, min(hi, last)) if d not in by_day)
-        out.append(_period_dict(label, lo, hi, period_start, period_end, days, missing, cfg))
+        if today is not None and lo <= today <= hi and today not in by_day:
+            missing -= 1
+        out.append(_period_dict(label, lo, hi, period_start, period_end, days, missing, cfg, today))
         day = period_end + dt.timedelta(days=1)
     return out
 
 
-def _period_dict(label, lo, hi, period_start, period_end, days, missing, cfg) -> dict:
+def _period_dict(label, lo, hi, period_start, period_end, days, missing, cfg, today=None) -> dict:
+    finished = [d for d in days if today is None or d.day < today]
+    finished_costs = tariff_costs(sum(d.cheap for d in finished), sum(d.expensive for d in finished), cfg)
     out = {
         "period": label,
         "start": lo.isoformat(),
@@ -224,7 +231,10 @@ def _period_dict(label, lo, hi, period_start, period_end, days, missing, cfg) ->
         "partial": (lo, hi) != (period_start, period_end),
         "days_with_data": len(days),
         "missing_days": missing,
-        "incomplete_days": sum(1 for d in days if not d.complete),
+        "incomplete_days": sum(1 for d in finished if not d.complete),
+        "finished_days": len(finished),
+        "finished_kwh": round(sum(d.total for d in finished), 3),
+        "finished_cost": None if finished_costs is None else round(sum(finished_costs), 2),
     }
     if not days:
         return out | dict.fromkeys(

@@ -159,6 +159,25 @@ class GroupTotalsTests(unittest.TestCase):
         week = self.group(days, "week", cfg, today=dt.date(2026, 12, 3))[0]
         self.assertEqual((week["days_with_data"], week["missing_days"]), (4, 0))
 
+    def test_today_is_not_counted_as_incomplete_or_missing(self):
+        cfg = TariffConfig()
+        today = dt.date(2026, 12, 3)
+        # Today has only its first blocks (it is not over yet); Tuesday has no data at all.
+        days = [d for d in self.totals(cfg) if d.day < today and d.day != dt.date(2026, 12, 1)]
+        half = [d for d in self.totals(cfg) if d.day == today][0]
+        half.blocks_seen = 3
+        week = self.group(days + [half], "week", cfg, today=today)[0]
+        self.assertEqual((week["days_with_data"], week["missing_days"], week["incomplete_days"]), (3, 1, 0))
+        self.assertEqual(week["finished_days"], 2)
+        self.assertAlmostEqual(week["finished_kwh"], sum(d.total for d in days), places=3)
+        self.assertIsNone(week["finished_cost"])  # no prices set
+        priced = TariffConfig(price_cheap=5.0, price_expensive=10.0)
+        week = self.group(days + [half], "week", priced, today=today)[0]
+        self.assertAlmostEqual(week["finished_cost"], sum(d.cost(priced) for d in days), places=1)
+        # Just after midnight, before the first fetch: today has no data, and is still not missing.
+        week = self.group(days, "week", cfg, today=today)[0]
+        self.assertEqual((week["days_with_data"], week["missing_days"]), (2, 1))
+
     def test_period_without_data_is_listed(self):
         cfg = TariffConfig(price_cheap=5.0, price_expensive=10.0)
         weeks = self.group(self.totals(cfg), "week", cfg, start=dt.date(2026, 11, 23))

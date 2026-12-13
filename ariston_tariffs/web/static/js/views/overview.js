@@ -84,20 +84,28 @@ function summarize(items, range, config) {
   const group = range.group;
   const hasPrice = config.has_price;
   const sum = (key) => items.reduce((acc, it) => acc + (it[key] || 0), 0);
+  const today = config.today;
+  // Today is not over yet: it is neither incomplete nor missing, and not in the average.
+  const finished = items.filter((d) => d.day < today && d.total_kwh != null);
   const days = group === "day" ? items.length : sum("days_with_data");
-  const incomplete = group === "day" ? items.filter((d) => !d.complete).length : sum("incomplete_days");
-  const missing = group === "day" ? missingDays(items, range, config.today).length : sum("missing_days");
+  const incomplete = group === "day" ? finished.filter((d) => !d.complete).length : sum("incomplete_days");
+  const missing = group === "day" ? missingDays(items, range, today).filter((d) => d !== today).length : sum("missing_days");
+  const finishedDays = group === "day" ? finished.length : sum("finished_days");
+  const finishedKwh = group === "day" ? finished.reduce((acc, d) => acc + d.total_kwh, 0) : sum("finished_kwh");
+  const finishedCost = group === "day" ? finished.reduce((acc, d) => acc + (d.cost || 0), 0) : sum("finished_cost");
   const total = sum("total_kwh");
   return {
     cheap: sum("cheap_kwh"), expensive: sum("expensive_kwh"), total, estimated: sum("estimated_kwh"),
     cost: hasPrice ? sum("cost") : null, costCheap: hasPrice ? sum("cost_cheap") : null,
-    costExpensive: hasPrice ? sum("cost_expensive") : null, days, incomplete, missing, average: days ? total / days : null,
+    costExpensive: hasPrice ? sum("cost_expensive") : null, days, incomplete, missing,
+    average: finishedDays ? finishedKwh / finishedDays : null,
+    costPerDay: finishedDays && hasPrice ? finishedCost / finishedDays : null,
     share: total ? sum("cheap_kwh") / total : null,
   };
 }
 
 function kpiCards(s, config) {
-  const perDay = s.days && s.cost != null ? t("ov.kpi.costPerDay", { cost: fmt.money(s.cost / s.days) }) : null;
+  const perDay = s.costPerDay != null ? t("ov.kpi.costPerDay", { cost: fmt.money(s.costPerDay) }) : null;
   const cards = [
     kpi(t("ov.kpi.total"), fmt.kwh(s.total), [t("ov.kpi.daysWithData", { n: s.days }),
       s.incomplete ? t("ov.kpi.incompleteOf", { n: s.incomplete }) : null,
@@ -131,8 +139,8 @@ function chartRows(items, range) {
 // Weeks and months: "partial" when the range cuts the period, plus days without data and incomplete days.
 function badges(item, group, today) {
   if (group === "day") {
-    if (item.missing) return [];
     if (item.day === today) return [h("span", { class: "badge info", title: t("ov.badge.todayTitle") }, t("ov.badge.today"))];
+    if (item.missing) return [];
     if (!item.complete) {
       return [h("span", { class: "badge warn", title: t("ov.badge.incompleteTitle", { seen: item.blocks_seen, expected: item.blocks_expected }) }, t("ov.badge.incomplete"))];
     }
