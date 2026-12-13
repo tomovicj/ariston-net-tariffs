@@ -178,3 +178,9 @@ def last_success(conn: sqlite3.Connection) -> Optional[FetchRecord]:
     return _record(
         conn.execute(_FETCH_COLUMNS + " WHERE ok = 1 ORDER BY id DESC LIMIT 1").fetchone()
     )
+
+
+def recent_fetches(conn: sqlite3.Connection, limit: int = 50) -> list[FetchRecord]:
+    """The latest fetch attempts, newest first."""
+    rows = conn.execute(_FETCH_COLUMNS + " ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [_record(row) for row in rows]
